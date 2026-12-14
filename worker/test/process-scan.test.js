@@ -1,0 +1,116 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { UnrecoverableError } from 'bullmq';
+import { processScan } from '../src/process-scan.js';
+
+const SCAN_ID = '22222222-2222-4222-8222-222222222222';
+
+// In-memory scans table that applies the same guards as the real SQL.
+function fakeDb(initial) {
+  const rows = new Map(initial ? [[initial.id, { ...initial }]] : []);
+  const update = (id, allowed, patch) => {
+    const row = rows.get(id);
+    if (!row || !allowed.includes(row.status)) return { rows: [] };
+    Object.assign(row, patch(row));
+    return { rows: [{ ...row }] };
+  };
+  return {
+    rows,
+    async query(sql, [id]) {
+      if (sql.includes("SET status = 'running'")) {
+        return update(id, ['queued', 'running'], (r) => ({ status: 'running', started_at: r.started_at ?? 'T1' }));
+      }
+      if (sql.includes("SET status = 'done'")) {
+        return update(id, ['running'], () => ({ status: 'done', finished_at: 'T2' }));
+      }
+      if (sql.includes("SET status = 'failed'")) {
+        return update(id, ['queued', 'running'], () => ({ status: 'failed', finished_at: 'T2' }));
+      }
+      if (sql.startsWith('SELECT')) {
+        return { rows: rows.has(id) ? [{ ...rows.get(id) }] : [] };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+}
+
+const job = (attemptsMade = 0, attempts = 3) => ({
+  id: 'job-1', data: { scanId: SCAN_ID }, attemptsMade, opts: { attempts },
+});
+const queued = () => ({ id: SCAN_ID, status: 'queued', started_at: null, finished_at: null });
+const deps = (db, work = async () => {}) => ({ db, work, log: () => {} });
+
+test('queued scan goes to running, then done', async () => {
+  const db = fakeDb(queued());
+  const seen = [];
+
+  const result = await processScan(job(), deps(db, async () => { seen.push(db.rows.get(SCAN_ID).status); }));
+
+  assert.deepEqual(seen, ['running'], 'status is running while the work happens');
+  assert.equal(result.status, 'done');
+  assert.deepEqual(db.rows.get(SCAN_ID), { id: SCAN_ID, status: 'done', started_at: 'T1', finished_at: 'T2' });
+});
+
+for (const status of ['done', 'failed']) {
+  test(`a job for an already-${status} scan is skipped and changes nothing`, async () => {
+    const finished = { id: SCAN_ID, status, started_at: 'T1', finished_at: 'T2' };
+    const db = fakeDb(finished);
+    let worked = false;
+
+    const result = await processScan(job(), deps(db, async () => { worked = true; }));
+
+    assert.equal(result.skipped, true);
+    assert.equal(worked, false);
+    assert.deepEqual(db.rows.get(SCAN_ID), finished);
+  });
+}
+
+test('a retry of a scan left running keeps the original started_at', async () => {
+  const db = fakeDb({ id: SCAN_ID, status: 'running', started_at: 'T0', finished_at: null });
+
+  await processScan(job(1), deps(db));
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'done');
+  assert.equal(db.rows.get(SCAN_ID).started_at, 'T0');
+});
+
+test('an error on a non-final attempt leaves the scan running and rethrows', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(0, 3), deps(db, async () => { throw new Error('boom'); })), /boom/);
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'running');
+});
+
+test('an error on the final attempt marks the scan failed and rethrows', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('boom'); })), /boom/);
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'failed');
+  assert.equal(db.rows.get(SCAN_ID).finished_at, 'T2');
+});
+
+test('an unrecoverable error marks the scan failed even with attempts left', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(
+    processScan(job(0, 3), deps(db, async () => { throw new UnrecoverableError('bad target'); })),
+    UnrecoverableError,
+  );
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'failed');
+});
+
+test('a job for a missing scan fails without retries', async () => {
+  const db = fakeDb();
+
+  await assert.rejects(processScan(job(), deps(db)), UnrecoverableError);
+});
+
+test('a job without a scanId fails without retries', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan({ ...job(), data: {} }, deps(db)), UnrecoverableError);
+  assert.equal(db.rows.get(SCAN_ID).status, 'queued');
+});

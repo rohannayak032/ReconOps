@@ -7,6 +7,7 @@ const okDb = { query: async () => ({ rows: [{ '?column?': 1 }] }) };
 const okRedis = { ping: async () => 'PONG' };
 const badDb = { query: async () => { throw new Error('connection refused'); } };
 const badRedis = { ping: async () => { throw new Error('connection refused'); } };
+const unusedQueue = { add: async () => { throw new Error('not used by /health'); } };
 
 // Silence the expected console.error output from failing checks.
 function quietly(fn) {
@@ -17,7 +18,7 @@ function quietly(fn) {
 }
 
 test('GET /health returns 200 when postgres and redis are up', async () => {
-  const app = createApp({ db: okDb, redis: okRedis });
+  const app = createApp({ db: okDb, redis: okRedis, scansQueue: unusedQueue });
 
   const res = await request(app).get('/health');
 
@@ -29,7 +30,7 @@ test('GET /health returns 200 when postgres and redis are up', async () => {
 });
 
 test('GET /health returns 503 when postgres is down', quietly(async () => {
-  const app = createApp({ db: badDb, redis: okRedis });
+  const app = createApp({ db: badDb, redis: okRedis, scansQueue: unusedQueue });
 
   const res = await request(app).get('/health');
 
@@ -41,7 +42,7 @@ test('GET /health returns 503 when postgres is down', quietly(async () => {
 }));
 
 test('GET /health returns 503 when redis is down', quietly(async () => {
-  const app = createApp({ db: okDb, redis: badRedis });
+  const app = createApp({ db: okDb, redis: badRedis, scansQueue: unusedQueue });
 
   const res = await request(app).get('/health');
 

@@ -38,5 +38,19 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  worker:
+    build: ./worker
+    env_file: .env
+    # Longer than the worker's own 25s shutdown timeout, so an in-flight
+    # job can finish before Docker sends SIGKILL.
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
