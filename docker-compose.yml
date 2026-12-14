@@ -52,5 +52,14 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  web:
+    build: ./web
+    ports:
+      - "127.0.0.1:8080:8080"
+    # The api has no healthcheck, so this only waits for it to start. That is
+    # enough: nginx resolves "api" per request and shows "API unreachable" until it answers.
+    depends_on:
+      - api
+
 volumes:
   pgdata:
