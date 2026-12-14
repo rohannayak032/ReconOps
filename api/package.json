@@ -8,11 +8,16 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "migrate": "node-pg-migrate --migrations-dir db/migrations --migration-file-language sql --check-order",
+    "migrate:up": "npm run migrate -- up",
+    "migrate:down": "npm run migrate -- down",
+    "migrate:create": "npm run migrate -- create"
   },
   "dependencies": {
     "express": "^5.3.0",
     "ioredis": "^6.1.1",
+    "node-pg-migrate": "^9.0.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {

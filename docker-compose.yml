@@ -16,6 +16,15 @@ services:
       interval: 5s
       retries: 5
 
+  migrate:
+    build: ./api
+    env_file: .env
+    command: ["npm", "run", "migrate:up"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build: ./api
     env_file: .env
@@ -26,6 +35,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
