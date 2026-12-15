@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Read-only token: this workflow never writes to the repo.
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR cancels the older, now-outdated run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Let every package report, even if one fails.
+      fail-fast: false
+      matrix:
+        package: [api, worker, web]
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Same major as the node:22-alpine images and package.json engines.
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+
+      - run: npm ci
+
+      # Unit tests use fake db/redis/queue objects, so no service containers are needed.
+      - run: npm test
+
+      - name: Lint (web)
+        if: matrix.package == 'web'
+        run: npm run lint
+
+      - name: Build (web)
+        if: matrix.package == 'web'
+        run: npm run build
+
+  compose-build:
+    name: docker compose build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every service uses env_file: .env, and compose refuses to parse without it.
+      # The example values are placeholders, fine for a build-only check.
+      - name: Create .env from example
+        run: cp .env.example .env
+
+      - name: Validate compose file
+        run: docker compose config --quiet
+
+      - name: Build images
+        run: docker compose build

@@ -1,0 +1,123 @@
+# ReconOps
+
+ReconOps is a self-hosted platform for running reconnaissance scans against
+infrastructure **you own**. You register targets (domains, IPs or CIDR ranges)
+and queue scans against them. Scans run asynchronously in a worker, and their
+status is tracked in Postgres.
+
+Milestone 1, which this repository is at now, is the foundation: the services,
+database schema, scan job queue with idempotent status updates, and a status
+page. Scans currently run a placeholder job. Real scanning arrives in
+Milestone 2 (see [Roadmap](#roadmap)).
+
+> [!WARNING]
+> **Authorized use only.** Only scan systems you own or have explicit
+> written permission to test. Scanning third-party systems without
+> authorization may be illegal where you live and is against the purpose of
+> this project. From Milestone 2, ReconOps enforces this: a target must pass
+> an ownership verification check before it can be scanned, and scans against
+> unverified targets are rejected.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    browser([Browser]) -->|":8080"| nginx["web<br/>nginx + React build"]
+    nginx -->|"/api/* proxied"| api["api<br/>Express"]
+    api -->|"enqueue scan job"| redis[("Redis<br/>BullMQ queue")]
+    redis -->|"consume job"| worker["worker<br/>BullMQ worker"]
+    worker -->|"update scan status"| pg[("Postgres")]
+    api -->|"targets / scans"| pg
+    migrate["migrate<br/>node-pg-migrate"] -. "runs once at startup" .-> pg
+```
+
+| Service    | What it does |
+|------------|--------------|
+| `web`      | nginx (unprivileged) serving the built React app, with security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`). It proxies `/api/*` to the api. |
+| `api`      | Express. `GET /health` checks Postgres and Redis (2 s timeout each, 503 if either is down). `POST /scans` validates the target, inserts a `queued` scan, and enqueues a job whose id is the scan id, so duplicates are ignored. |
+| `redis`    | Backs the BullMQ `scans` queue. |
+| `worker`   | Consumes scan jobs. Every status change is guarded by the status it expects to move from (`queued → running → done/failed`), so retried or duplicate jobs can't move a finished scan backwards. |
+| `postgres` | `targets` and `scans` tables. |
+| `migrate`  | Runs pending SQL migrations, then exits. The api and worker wait for it to complete successfully. |
+
+Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
+
+## Project layout
+
+```
+api/      Express API, SQL migrations (db/migrations), tests
+worker/   BullMQ scan worker, tests
+web/      React + Vite status page, nginx config, tests
+docs/     Screenshots
+.github/  CI workflow
+```
+
+## Running locally
+
+Prerequisites: Docker with Compose v2. For running tests outside Docker,
+you also need Node.js 22+.
+
+```sh
+cp .env.example .env      # then change POSTGRES_PASSWORD (and DATABASE_URL to match)
+docker compose up --build
+```
+
+- Status page: <http://127.0.0.1:8080>
+- API health: <http://127.0.0.1:3000/health>
+
+Stop with `Ctrl+C` or `docker compose down`. To also delete the database
+volume, run `docker compose down -v`.
+
+To work on the frontend with hot reload, keep the compose stack running and,
+in `web/`, run `npm install && npm run dev`. Vite proxies `/api` to
+`http://127.0.0.1:3000` (override with `API_PROXY_TARGET`).
+
+## Running tests
+
+Each package has its own tests. They use in-memory fakes for Postgres, Redis
+and the queue, so no running services are needed.
+
+```sh
+cd api    && npm ci && npm test     # node:test + supertest
+cd worker && npm ci && npm test     # node:test
+cd web    && npm ci && npm test     # vitest + Testing Library
+cd web    && npm run lint           # oxlint
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push
+and pull request. It runs the api, worker and web tests, web lint and build,
+and validates `docker compose` and builds all images.
+
+## Screenshots
+
+The status page polls `/api/health` and shows each dependency's state.
+
+**All healthy**
+
+![Status page with Postgres and Redis both OK](docs/screenshots/1-ok.png)
+
+**Degraded: Redis down**
+
+![Status page showing Redis in error while Postgres is OK](docs/screenshots/2-degraded-redis-down.png)
+
+**API unreachable**
+
+![Status page showing the API cannot be reached](docs/screenshots/3-api-unreachable.png)
+
+## Roadmap
+
+- [x] **M1: Foundation.** Compose stack, migrations, health checks, scan
+  queue with idempotent status updates, status page, CI.
+- [ ] **M2: Ownership verification + real scans.** Verify target
+  ownership. Run real Nmap and Nuclei scans. Scans against unverified targets
+  are rejected.
+- [ ] **M3: Findings storage + dashboard.** Store scan results as
+  structured findings. Add a dashboard to browse them.
+- [ ] **M4: Finding deduplication.** Merge the same issue reported by
+  different scans or tools into one finding.
+- [ ] **M5: Scan diffing + scheduled rescans.** Compare consecutive scans of a
+  target to mark each finding as *new*, *fixed* or *still open*. Rescan
+  targets on a schedule.
+- [ ] **M6: Auth, roles and a deployed demo.** User accounts,
+  role-based access, and a public demo instance.
+

@@ -1,0 +1,33 @@
+# Store and check out text files with LF line endings on every OS, so
+# Windows checkouts don't produce CRLF files that break shell scripts,
+# Dockerfiles or diffs inside Linux containers.
+* text=auto eol=lf
+
+# Source and config files: always text, always LF.
+*.js          text eol=lf
+*.jsx         text eol=lf
+*.mjs         text eol=lf
+*.cjs         text eol=lf
+*.json        text eol=lf
+*.css         text eol=lf
+*.html        text eol=lf
+*.sql         text eol=lf
+*.md          text eol=lf
+*.yml         text eol=lf
+*.yaml        text eol=lf
+*.conf        text eol=lf
+*.svg         text eol=lf
+*.sh          text eol=lf
+Dockerfile    text eol=lf
+.env.example  text eol=lf
+.gitignore    text eol=lf
+.gitattributes text eol=lf
+.dockerignore text eol=lf
+
+# Binary files: never convert or diff as text.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.webp binary
