@@ -26,9 +26,9 @@ jobs:
       run:
         working-directory: ${{ matrix.package }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           # Same major as the node:22-alpine images and package.json engines.
           node-version: 22
@@ -52,7 +52,7 @@ jobs:
     name: docker compose build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Every service uses env_file: .env, and compose refuses to parse without it.
       # The example values are placeholders, fine for a build-only check.
