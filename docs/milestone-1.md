@@ -4,6 +4,6 @@ Milestone 1 built the foundation: five Docker services (web, api, worker, Postgr
 
 Security choices: ports are bound to 127.0.0.1 only, nginx runs as a non-root user and sends security headers, and the worker's status updates are idempotent, so a retried job can't corrupt a scan.
 
-Hardest problem: (your words: what broke, why, and how you fixed it)
+Key design problem: BullMQ can run the same job more than once, for example if the worker crashes mid-scan and the job is retried. A naive worker could then overwrite a finished scan or mark it "running" again. I made the status updates guarded: each UPDATE only applies if the scan is in the expected previous state (e.g. queued → running only if it's still queued), so a duplicate run changes nothing. The worker also shuts down gracefully, so jobs aren't left half-done.
 
 Next (Milestone 2): prove target ownership with a DNS or HTTP token, block scans of unverified targets, then add real Nmap and Nuclei scans.
