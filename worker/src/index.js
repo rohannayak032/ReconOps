@@ -3,6 +3,8 @@ import { Redis } from 'ioredis';
 import { Worker } from 'bullmq';
 import { SCANS_QUEUE } from './queue.js';
 import { processScan } from './process-scan.js';
+import { createNmapWork } from './nmap-work.js';
+import { createTargetPolicy } from './target-policy.js';
 
 const { DATABASE_URL, REDIS_URL } = process.env;
 
@@ -25,9 +27,13 @@ db.on('error', (err) => console.error('postgres pool error:', err.message));
 const connection = new Redis(REDIS_URL, { maxRetriesPerRequest: null });
 connection.on('error', (err) => console.error('redis error:', err.message));
 
+// Same rule as the api: private/reserved addresses are only scanned if listed here.
+const policy = createTargetPolicy(process.env.ALLOWED_PRIVATE_TARGETS ?? '');
+const work = createNmapWork({ db, policy });
+
 const worker = new Worker(
   SCANS_QUEUE,
-  (job) => processScan(job, { db }),
+  (job) => processScan(job, { db, work }),
   { connection, concurrency: 1 },
 );
 

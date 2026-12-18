@@ -180,3 +180,64 @@ test('POST /scans returns 500 on an unexpected database error', quietly(async ()
   assert.equal(res.status, 500);
   assert.deepEqual(res.body, { error: 'internal error' });
 }));
+
+// ---- GET /scans/:id ----
+
+const PORTS = [
+  { port: 80, protocol: 'tcp', state: 'open', service: 'http', product: 'nginx', version: null },
+  { port: 443, protocol: 'tcp', state: 'closed', service: 'https', product: null, version: null },
+];
+
+// Fake db for reads: a scan (or none) and its ports.
+function readDb({ scan = SCAN_ROW, ports = PORTS } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.startsWith('SELECT * FROM scans')) return { rows: scan ? [scan] : [] };
+      if (sql.includes('FROM scan_ports')) return { rows: ports };
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+}
+
+const appWith = (db) => createApp({ db, redis: okRedis, scansQueue: fakeQueue() });
+
+test('GET /scans/:id returns the scan with its ports', async () => {
+  const db = readDb();
+
+  const res = await request(appWith(db)).get(`/scans/${SCAN_ID}`);
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { ...SCAN_ROW, ports: PORTS });
+  const portsQuery = db.calls.find((c) => c.sql.includes('FROM scan_ports'));
+  assert.deepEqual(portsQuery.params, [SCAN_ID]);
+  assert.match(portsQuery.sql, /ORDER BY protocol, port/);
+});
+
+test('GET /scans/:id returns an empty ports list for a scan without results', async () => {
+  const res = await request(appWith(readDb({ ports: [] }))).get(`/scans/${SCAN_ID}`);
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.ports, []);
+});
+
+test('GET /scans/:id returns 400 for a non-UUID id', async () => {
+  const db = readDb();
+
+  const res = await request(appWith(db)).get('/scans/not-a-uuid');
+
+  assert.equal(res.status, 400);
+  assert.equal(db.calls.length, 0);
+});
+
+test('GET /scans/:id returns 404 for an unknown scan, without reading ports', async () => {
+  const db = readDb({ scan: null });
+
+  const res = await request(appWith(db)).get(`/scans/${SCAN_ID}`);
+
+  assert.equal(res.status, 404);
+  assert.deepEqual(res.body, { error: 'scan not found' });
+  assert.equal(db.calls.length, 1);
+});

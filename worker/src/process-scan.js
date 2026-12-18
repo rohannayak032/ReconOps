@@ -62,7 +62,7 @@ function isFinalAttempt(job, err) {
  * @param {import('bullmq').Job} job      data must be { scanId }
  * @param {object} deps
  * @param {{ query: Function }} deps.db   e.g. a pg.Pool
- * @param {(scan: object) => Promise<void>} [deps.work]  the scan itself; a 3s placeholder for now
+ * @param {(scan: object) => Promise<void>} [deps.work]  the scan itself (index.js passes the Nmap scan; default: a 3s placeholder)
  * @param {(msg: string) => void} [deps.log]
  * @returns {Promise<{ scanId: string, status: string, skipped?: boolean, reason?: string }>}
  */

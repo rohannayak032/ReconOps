@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "bullmq": "^6.7.14",
+    "fast-xml-parser": "^5.12.1",
     "ioredis": "^6.1.1",
     "pg": "^8.23.1"
   }

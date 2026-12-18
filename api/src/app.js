@@ -222,6 +222,29 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
     }
   });
 
+  app.get('/scans/:id', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_RE.test(id)) {
+        return res.status(400).json({ error: 'id must be a UUID' });
+      }
+
+      const scan = await db.query('SELECT * FROM scans WHERE id = $1', [id]);
+      if (scan.rows.length === 0) {
+        return res.status(404).json({ error: 'scan not found' });
+      }
+      const ports = await db.query(
+        `SELECT port, protocol, state, service, product, version
+           FROM scan_ports WHERE scan_id = $1 ORDER BY protocol, port`,
+        [id],
+      );
+
+      return res.json({ ...scan.rows[0], ports: ports.rows });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.get('/health', async (_req, res) => {
     const checks = {
       postgres: () => db.query('SELECT 1'),
