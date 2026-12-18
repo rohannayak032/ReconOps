@@ -180,9 +180,13 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
         return res.status(400).json({ error: 'targetId must be a UUID string' });
       }
 
-      const target = await db.query('SELECT 1 FROM targets WHERE id = $1', [targetId]);
+      const target = await db.query('SELECT verified_at FROM targets WHERE id = $1', [targetId]);
       if (target.rows.length === 0) {
         return res.status(404).json({ error: 'target not found' });
+      }
+      // Only scan what the user has proven they own.
+      if (target.rows[0].verified_at == null) {
+        return res.status(403).json({ error: 'target is not verified' });
       }
 
       let scan;

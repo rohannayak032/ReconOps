@@ -19,13 +19,23 @@ const MARK_DONE = `
    WHERE id = $1 AND status = 'running'
   RETURNING *`;
 
+// $2 is the failure_reason, or null when there's no specific reason to record.
 const MARK_FAILED = `
   UPDATE scans
-     SET status = 'failed', finished_at = now()
+     SET status = 'failed', finished_at = now(), failure_reason = $2
    WHERE id = $1 AND status IN ('queued', 'running')
   RETURNING *`;
 
 const LOAD_SCAN = 'SELECT * FROM scans WHERE id = $1';
+
+// The scan's status plus whether its target is verified, read fresh for every job.
+const LOAD_SCAN_TARGET = `
+  SELECT s.status, t.verified_at
+    FROM scans s
+    JOIN targets t ON t.id = s.target_id
+   WHERE s.id = $1`;
+
+export const NOT_VERIFIED = 'target not verified';
 
 function isFinalAttempt(job, err) {
   if (err instanceof UnrecoverableError) return true;
@@ -42,12 +52,28 @@ function isFinalAttempt(job, err) {
  * @param {{ query: Function }} deps.db   e.g. a pg.Pool
  * @param {(scan: object) => Promise<void>} [deps.work]  the scan itself; a 3s placeholder for now
  * @param {(msg: string) => void} [deps.log]
- * @returns {Promise<{ scanId: string, status: string, skipped?: boolean }>}
+ * @returns {Promise<{ scanId: string, status: string, skipped?: boolean, reason?: string }>}
  */
 export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK_MS), log = console.log }) {
   const scanId = job.data?.scanId;
   if (typeof scanId !== 'string') {
     throw new UnrecoverableError(`job ${job.id} has no scanId`);
+  }
+
+  // Defense in depth: the API already refuses scans of unverified targets, but
+  // re-check here in case a job got queued some other way (or before a bug fix).
+  const scanTarget = await db.query(LOAD_SCAN_TARGET, [scanId]);
+  if (scanTarget.rows.length === 0) {
+    // Scan (or its target) was deleted; retrying won't bring it back.
+    throw new UnrecoverableError(`scan ${scanId} not found`);
+  }
+  if (scanTarget.rows[0].verified_at == null) {
+    // Guarded like every status change: a scan that already finished stays as it is.
+    const failed = await db.query(MARK_FAILED, [scanId, NOT_VERIFIED]);
+    const status = failed.rows[0]?.status ?? scanTarget.rows[0].status;
+    log(`scan ${scanId} not run: ${NOT_VERIFIED} (job ${job.id})`);
+    // Returning (not throwing) completes the job, so BullMQ won't retry it.
+    return { scanId, status, skipped: true, reason: NOT_VERIFIED };
   }
 
   const started = await db.query(MARK_RUNNING, [scanId]);
@@ -67,7 +93,7 @@ export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK
     await work(started.rows[0]);
   } catch (err) {
     if (isFinalAttempt(job, err)) {
-      await db.query(MARK_FAILED, [scanId]);
+      await db.query(MARK_FAILED, [scanId, null]);
       log(`scan ${scanId} failed: ${err.message}`);
     } else {
       // Leave it 'running'; the retry is allowed to pick it up again.

@@ -17,14 +17,15 @@ const SCAN_ROW = {
 const okRedis = { ping: async () => 'PONG' };
 
 // Fake db that answers by SQL statement and records every call.
-function fakeDb({ targetExists = true, insertError = null } = {}) {
+// The target is verified unless `verifiedAt: null` is passed.
+function fakeDb({ targetExists = true, verifiedAt = '2026-12-18T12:00:00.000Z', insertError = null } = {}) {
   const calls = [];
   return {
     calls,
     async query(sql, params) {
       calls.push({ sql, params });
-      if (sql.startsWith('SELECT 1 FROM targets')) {
-        return { rows: targetExists ? [{ '?column?': 1 }] : [] };
+      if (sql.startsWith('SELECT verified_at FROM targets')) {
+        return { rows: targetExists ? [{ verified_at: verifiedAt }] : [] };
       }
       if (sql.startsWith('INSERT INTO scans')) {
         if (insertError) throw insertError;
@@ -111,6 +112,17 @@ test('POST /scans returns 404 when the target does not exist', async () => {
   assert.deepEqual(res.body, { error: 'target not found' });
   assert.equal(db.calls.length, 1, 'only the existence check runs');
   assert.deepEqual(db.calls[0].params, [TARGET_ID]);
+  assert.equal(scansQueue.jobs.length, 0);
+});
+
+test('POST /scans returns 403 and enqueues nothing when the target is not verified', async () => {
+  const { app, db, scansQueue } = setup({ verifiedAt: null });
+
+  const res = await request(app).post('/scans').send({ targetId: TARGET_ID });
+
+  assert.equal(res.status, 403);
+  assert.deepEqual(res.body, { error: 'target is not verified' });
+  assert.equal(db.calls.length, 1, 'only the target lookup runs, no scan row is created');
   assert.equal(scansQueue.jobs.length, 0);
 });
 

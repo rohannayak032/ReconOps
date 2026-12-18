@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UnrecoverableError } from 'bullmq';
-import { processScan } from '../src/process-scan.js';
+import { NOT_VERIFIED, processScan } from '../src/process-scan.js';
 
 const SCAN_ID = '22222222-2222-4222-8222-222222222222';
 
 // In-memory scans table that applies the same guards as the real SQL.
-function fakeDb(initial) {
+// The scan's target is verified unless `{ verified: false }` is passed.
+function fakeDb(initial, { verified = true } = {}) {
   const rows = new Map(initial ? [[initial.id, { ...initial }]] : []);
   const update = (id, allowed, patch) => {
     const row = rows.get(id);
@@ -16,7 +17,13 @@ function fakeDb(initial) {
   };
   return {
     rows,
-    async query(sql, [id]) {
+    calls: [],
+    async query(sql, [id, reason]) {
+      this.calls.push(sql);
+      if (sql.includes('JOIN targets')) {
+        const row = rows.get(id);
+        return { rows: row ? [{ status: row.status, verified_at: verified ? 'T0' : null }] : [] };
+      }
       if (sql.includes("SET status = 'running'")) {
         return update(id, ['queued', 'running'], (r) => ({ status: 'running', started_at: r.started_at ?? 'T1' }));
       }
@@ -24,7 +31,9 @@ function fakeDb(initial) {
         return update(id, ['running'], () => ({ status: 'done', finished_at: 'T2' }));
       }
       if (sql.includes("SET status = 'failed'")) {
-        return update(id, ['queued', 'running'], () => ({ status: 'failed', finished_at: 'T2' }));
+        return update(id, ['queued', 'running'], () => ({
+          status: 'failed', finished_at: 'T2', failure_reason: reason,
+        }));
       }
       if (sql.startsWith('SELECT')) {
         return { rows: rows.has(id) ? [{ ...rows.get(id) }] : [] };
@@ -113,4 +122,70 @@ test('a job without a scanId fails without retries', async () => {
 
   await assert.rejects(processScan({ ...job(), data: {} }, deps(db)), UnrecoverableError);
   assert.equal(db.rows.get(SCAN_ID).status, 'queued');
+});
+
+// ---- unverified targets (defense in depth) ----
+
+test('a scan of an unverified target is marked failed and never run', async () => {
+  const db = fakeDb(queued(), { verified: false });
+  let worked = false;
+
+  const result = await processScan(job(), deps(db, async () => { worked = true; }));
+
+  assert.equal(worked, false, 'the scan work must not run');
+  assert.deepEqual(result, { scanId: SCAN_ID, status: 'failed', skipped: true, reason: NOT_VERIFIED });
+  assert.equal(NOT_VERIFIED, 'target not verified');
+  assert.deepEqual(db.rows.get(SCAN_ID), {
+    id: SCAN_ID,
+    status: 'failed',
+    started_at: null, // never went to running
+    finished_at: 'T2',
+    failure_reason: 'target not verified',
+  });
+  assert.ok(!db.calls.some((sql) => sql.includes("SET status = 'running'")));
+});
+
+test('an unverified target does not throw, so BullMQ will not retry it', async () => {
+  const db = fakeDb(queued(), { verified: false });
+
+  await assert.doesNotReject(processScan(job(0, 3), deps(db)));
+});
+
+test('a retry of a running scan whose target is unverified is also failed', async () => {
+  const db = fakeDb({ id: SCAN_ID, status: 'running', started_at: 'T0', finished_at: null }, { verified: false });
+
+  const result = await processScan(job(1), deps(db));
+
+  assert.equal(result.status, 'failed');
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, 'target not verified');
+});
+
+test('an already-done scan of an unverified target is left alone', async () => {
+  const finished = { id: SCAN_ID, status: 'done', started_at: 'T1', finished_at: 'T2' };
+  const db = fakeDb(finished, { verified: false });
+
+  const result = await processScan(job(), deps(db));
+
+  assert.equal(result.status, 'done');
+  assert.equal(result.skipped, true);
+  assert.deepEqual(db.rows.get(SCAN_ID), finished);
+});
+
+test('the target is checked before the scan is marked running', async () => {
+  const db = fakeDb(queued());
+
+  await processScan(job(), deps(db));
+
+  const checkAt = db.calls.findIndex((sql) => sql.includes('JOIN targets'));
+  const runAt = db.calls.findIndex((sql) => sql.includes("SET status = 'running'"));
+  assert.ok(checkAt !== -1 && checkAt < runAt);
+});
+
+test('a work failure on the final attempt records no failure_reason', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('boom'); })));
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'failed');
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, null);
 });
