@@ -1,4 +1,5 @@
 import { execFile as nodeExecFile } from 'node:child_process';
+import { scannerProcesses } from './children.js';
 
 // Baked into the image at a pinned version (see worker/Dockerfile). Never updated at runtime.
 export const NUCLEI_TEMPLATES_DIR = '/opt/nuclei-templates';
@@ -97,7 +98,7 @@ const firstLine = (text) => String(text ?? '').split('\n').map((l) => l.trim()).
  * Run Nuclei and resolve with its JSONL output. Uses execFile, so there is no
  * shell and nothing in the arguments can be interpreted as a command.
  */
-export function runNuclei(args, { execFile = nodeExecFile, timeoutMs = NUCLEI_TIMEOUT_MS } = {}) {
+export function runNuclei(args, { execFile = nodeExecFile, timeoutMs = NUCLEI_TIMEOUT_MS, children = scannerProcesses } = {}) {
   return new Promise((resolve, reject) => {
     const options = {
       timeout: timeoutMs, // hard limit...
@@ -112,6 +113,9 @@ export function runNuclei(args, { execFile = nodeExecFile, timeoutMs = NUCLEI_TI
         reject(new Error('nuclei is not installed'));
       } else if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
         reject(new Error('nuclei output was too large'));
+      } else if (children.wasStopped(child)) {
+        // Killed by a worker shutdown (see children.js), not a real failure.
+        reject(new Error(`nuclei was stopped (${err.signal ?? 'SIGKILL'})`));
       } else if (err.killed || err.signal) {
         reject(new Error(`nuclei timed out after ${Math.round(timeoutMs / 1000)}s and was killed`));
       } else {
@@ -121,6 +125,8 @@ export function runNuclei(args, { execFile = nodeExecFile, timeoutMs = NUCLEI_TI
     });
     // Nothing to send. Closing stdin as well as passing -no-stdin.
     child?.stdin?.end();
+    // So a shutdown can kill it (see children.js).
+    children.track(child);
   });
 }
 

@@ -44,8 +44,10 @@ services:
   worker:
     build: ./worker
     env_file: .env
-    # Longer than the worker's own 25s shutdown timeout, so an in-flight
-    # job can finish before Docker sends SIGKILL.
+    # On SIGTERM the worker doesn't wait for a scan (they can take ~20 min): it
+    # kills nmap/nuclei and puts the job back in the queue, which takes a
+    # second or two. 30s is longer than its own 25s hard-exit timeout, so
+    # Docker's SIGKILL is only a last resort.
     stop_grace_period: 30s
     depends_on:
       postgres:

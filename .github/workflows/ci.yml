@@ -64,3 +64,52 @@ jobs:
 
       - name: Build images
         run: docker compose build
+
+  migrations:
+    name: migrations (up, down, up)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major as docker-compose.yml.
+        image: postgres:16
+        env:
+          POSTGRES_USER: reconops
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: reconops
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U reconops"
+          --health-interval 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://reconops:ci@localhost:5432/reconops
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - run: npm ci
+
+      - name: Apply all migrations
+        run: npm run migrate:up
+
+      # Proves every Down section works, newest first. node-pg-migrate needs an
+      # explicit count ("Infinity" doesn't roll anything back).
+      - name: Roll back all migrations
+        run: npm run migrate:down -- "$(ls db/migrations/*.sql | wc -l)"
+
+      - name: Nothing left applied
+        run: |
+          left=$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM pgmigrations")
+          test "$left" = 0 || { echo "$left migration(s) still applied"; exit 1; }
+
+      - name: Apply all migrations again
+        run: npm run migrate:up

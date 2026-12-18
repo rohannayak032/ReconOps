@@ -1,4 +1,5 @@
 import { execFile as nodeExecFile } from 'node:child_process';
+import { scannerProcesses } from './children.js';
 import { XMLParser } from 'fast-xml-parser';
 
 // Nmap gets 5 minutes per host; the process is killed at 6 no matter what.
@@ -35,7 +36,7 @@ const firstLine = (text) => String(text ?? '').split('\n').map((l) => l.trim()).
  * Run Nmap and resolve with its XML output. Uses execFile, so there is no shell
  * and nothing in the arguments can be interpreted as a command.
  */
-export function runNmap(args, { execFile = nodeExecFile, timeoutMs = NMAP_TIMEOUT_MS } = {}) {
+export function runNmap(args, { execFile = nodeExecFile, timeoutMs = NMAP_TIMEOUT_MS, children = scannerProcesses } = {}) {
   return new Promise((resolve, reject) => {
     const options = {
       timeout: timeoutMs, // hard limit...
@@ -43,13 +44,16 @@ export function runNmap(args, { execFile = nodeExecFile, timeoutMs = NMAP_TIMEOU
       maxBuffer: MAX_OUTPUT_BYTES,
       windowsHide: true,
     };
-    execFile('nmap', args, options, (err, stdout, stderr) => {
+    const child = execFile('nmap', args, options, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
 
       if (err.code === 'ENOENT') {
         reject(new Error('nmap is not installed'));
       } else if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
         reject(new Error('nmap output was too large'));
+      } else if (children.wasStopped(child)) {
+        // Killed by a worker shutdown (see children.js), not a real failure.
+        reject(new Error(`nmap was stopped (${err.signal ?? 'SIGKILL'})`));
       } else if (err.killed || err.signal) {
         reject(new Error(`nmap timed out after ${Math.round(timeoutMs / 1000)}s and was killed`));
       } else {
@@ -57,6 +61,8 @@ export function runNmap(args, { execFile = nodeExecFile, timeoutMs = NMAP_TIMEOU
         reject(new Error(`nmap exited with code ${err.code}${detail ? `: ${detail}` : ''}`));
       }
     });
+    // So a shutdown can kill it (see children.js).
+    children.track(child);
   });
 }
 

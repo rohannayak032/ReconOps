@@ -1,4 +1,4 @@
-import { UnrecoverableError } from 'bullmq';
+import { UnrecoverableError, WaitingError } from 'bullmq';
 
 export const PLACEHOLDER_WORK_MS = 3000;
 
@@ -83,11 +83,16 @@ function isFinalAttempt(job, err) {
  * @param {object} deps
  * @param {{ query: Function }} deps.db   e.g. a pg.Pool
  * @param {(scan: object) => Promise<void>} [deps.work]  the scan itself (index.js passes the Nmap scan; default: a 3s placeholder)
+ * @param {string} [deps.token]  the worker's lock token for this job (BullMQ's 2nd processor argument)
+ * @param {() => boolean} [deps.isStopping]  true once the worker is shutting down
  * @param {(msg: string) => void} [deps.log]
  * @returns {Promise<{ scanId: string, status: string, skipped?: boolean, reason?: string }>}
  *   status is 'done', or 'partial' when work threw a PartialScanError on the final attempt.
  */
-export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK_MS), log = console.log }) {
+export async function processScan(
+  job,
+  { db, work = () => sleep(PLACEHOLDER_WORK_MS), token, isStopping = () => false, log = console.log },
+) {
   const scanId = job.data?.scanId;
   if (typeof scanId !== 'string') {
     throw new UnrecoverableError(`job ${job.id} has no scanId`);
@@ -125,6 +130,16 @@ export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK
   try {
     await work(started.rows[0]);
   } catch (err) {
+    if (isStopping()) {
+      // The worker is shutting down and killed the scanner, so this isn't a real
+      // failure. Put the job back in the queue without using up an attempt; the
+      // scan stays 'running' and the next worker reruns it (saves are idempotent).
+      // If this fails (e.g. Redis is gone), the job stays active and BullMQ's
+      // stalled check re-queues it after the restart instead.
+      await job.moveToWait(token);
+      log(`scan ${scanId} interrupted by shutdown, job ${job.id} moved back to waiting`);
+      throw new WaitingError();
+    }
     if (err instanceof PartialScanError && isFinalAttempt(job, err)) {
       // Keep what was saved. Return (don't throw): the scan has its final
       // status, so the job is complete and BullMQ won't retry it.

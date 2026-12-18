@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { UnrecoverableError } from 'bullmq';
+import { UnrecoverableError, WaitingError } from 'bullmq';
 import { NOT_VERIFIED, PartialScanError, failureReason, processScan } from '../src/process-scan.js';
 
 const SCAN_ID = '22222222-2222-4222-8222-222222222222';
@@ -295,4 +295,65 @@ test('a plain (non-partial) error on the final attempt is still failed, not part
   await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('nmap broke'); })));
 
   assert.equal(db.rows.get(SCAN_ID).status, 'failed');
+});
+
+// ---- shutdown: the worker killed the scanner, the job goes back to the queue ----
+
+// A job that records moveToWait calls.
+const requeueableJob = (attemptsMade = 0, attempts = 3) => {
+  const j = { ...job(attemptsMade, attempts), moved: [] };
+  j.moveToWait = async (token) => { j.moved.push(token); return 0; };
+  return j;
+};
+const killed = async () => { throw new Error('nuclei was stopped (SIGKILL)'); };
+const stoppingDeps = (db, work) => ({ db, work, token: 'tok-1', isStopping: () => true, log: () => {} });
+
+test('a scan killed by shutdown is moved back to waiting with the worker token', async () => {
+  const db = fakeDb(queued());
+  const j = requeueableJob();
+
+  await assert.rejects(processScan(j, stoppingDeps(db, killed)), WaitingError);
+
+  assert.deepEqual(j.moved, ['tok-1']);
+});
+
+test('even on the final attempt, a shutdown never marks the scan failed or partial', async () => {
+  for (const work of [killed, nucleiFails]) {
+    const db = fakeDb(queued());
+
+    await assert.rejects(processScan(requeueableJob(2, 3), stoppingDeps(db, work)), WaitingError);
+
+    const row = db.rows.get(SCAN_ID);
+    assert.equal(row.status, 'running', 'left running for the next worker');
+    assert.equal(row.failure_reason, undefined);
+    assert.equal(row.finished_at, null);
+  }
+});
+
+test('the requeued job is picked up again after the restart and finishes', async () => {
+  const db = fakeDb(queued());
+  await assert.rejects(processScan(requeueableJob(), stoppingDeps(db, killed)), WaitingError);
+
+  // New worker, same job (attemptsMade unchanged: moveToWait doesn't count an attempt).
+  const result = await processScan(job(0, 3), deps(db));
+
+  assert.equal(result.status, 'done');
+  assert.equal(db.rows.get(SCAN_ID).started_at, 'T1', 'keeps the first start time');
+});
+
+test('if moving the job back fails, that error is thrown (the stalled check re-queues it later)', async () => {
+  const db = fakeDb(queued());
+  const j = requeueableJob(2, 3);
+  j.moveToWait = async () => { throw new Error('Connection is closed.'); };
+
+  await assert.rejects(processScan(j, stoppingDeps(db, killed)), /Connection is closed/);
+  assert.equal(db.rows.get(SCAN_ID).status, 'running');
+});
+
+test('a scan that finishes during shutdown is still marked done', async () => {
+  const db = fakeDb(queued());
+
+  const result = await processScan(requeueableJob(), stoppingDeps(db, async () => {}));
+
+  assert.equal(result.status, 'done');
 });

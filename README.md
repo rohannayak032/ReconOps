@@ -5,18 +5,18 @@ infrastructure **you own**. You register targets (domains, IPs or CIDR ranges)
 and queue scans against them. Scans run asynchronously in a worker, and their
 status is tracked in Postgres.
 
-Milestone 1, which this repository is at now, is the foundation: the services,
-database schema, scan job queue with idempotent status updates, and a status
-page. Scans currently run a placeholder job. Real scanning arrives in
-Milestone 2 (see [Roadmap](#roadmap)).
+Milestones 1 and 2 are done: the services, database schema, idempotent scan
+queue and status page, plus ownership verification and real scans. A scan runs
+Nmap on the target, then Nuclei on the web ports Nmap found open, and stores
+the ports and findings in Postgres (see [Roadmap](#roadmap)).
 
 > [!WARNING]
 > **Authorized use only.** Only scan systems you own or have explicit
 > written permission to test. Scanning third-party systems without
 > authorization may be illegal where you live and is against the purpose of
-> this project. From Milestone 2, ReconOps enforces this: a target must pass
-> an ownership verification check before it can be scanned, and scans against
-> unverified targets are rejected.
+> this project. ReconOps enforces this: a target must pass an ownership
+> verification check before it can be scanned, and scans against unverified
+> targets are rejected. See [Safety controls](#safety-controls).
 
 ## Architecture
 
@@ -51,6 +51,37 @@ Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
 The lab services publish nothing: they sit on an internal `lab` network with
 no internet access, which only the api and worker also join.
 
+## Safety controls
+
+- **Ownership verification.** A target can only be scanned after you prove you
+  control it, with a DNS TXT record or a token file served over HTTP. The api
+  refuses scans of unverified targets, and the worker checks again before
+  every job.
+- **SSRF block.** Private, loopback, link-local and other reserved addresses
+  are refused for ownership checks and scans, unless explicitly listed in
+  `ALLOWED_PRIVATE_TARGETS`. The address is checked at connect time (no DNS
+  rebinding), every address a domain resolves to must pass, and the scanners
+  are given that one checked IP: Nmap with `-n`, Nuclei with the IP as its
+  target and the hostname only as the Host header and TLS SNI. HTTP checks and
+  Nuclei don't follow redirects.
+- **Isolated lab.** The practice target runs on an internal Docker network
+  with no internet access and nothing published to the host.
+- **No shell.** Nmap and Nuclei run via `execFile` with an argument array, so
+  nothing in a target can be read as a command or an option.
+- **Non-root.** Every container runs as a non-root user, including the
+  scanners (Nmap uses TCP connect scans, which need no raw sockets).
+- **Pinned and checksummed tools.** Nmap is an exact Alpine package version.
+  Nuclei and its templates are pinned releases whose SHA-256 is checked at
+  build time. Nothing updates at runtime (`-disable-update-check`).
+- **Rate limits and timeouts.** Nuclei: 50 requests/s, 10 s per request,
+  1 retry, only signed HTTP templates, `dos`/`intrusive`/`fuzz` templates
+  excluded, and no out-of-band callbacks (`-no-interactsh`). Nmap and Nuclei
+  each have a hard timeout (6 and 15 minutes) after which they are killed.
+- **Clean shutdown.** On `SIGTERM` the worker stops taking jobs, kills any
+  running scanner, and puts the job back in the queue to rerun after restart.
+- **Only on localhost.** Only `web` and `api` publish ports, and only on
+  `127.0.0.1`.
+
 ## Project layout
 
 ```
@@ -82,6 +113,51 @@ To work on the frontend with hot reload, keep the compose stack running and,
 in `web/`, run `npm install && npm run dev`. Vite proxies `/api` to
 `http://127.0.0.1:3000` (override with `API_PROXY_TARGET`).
 
+## Run your first scan
+
+This walkthrough scans the local lab (see below) from PowerShell. It takes
+about 5 minutes, most of it Nuclei.
+
+```powershell
+# 1. Config: copy the examples, then edit .env: change POSTGRES_PASSWORD
+#    (and DATABASE_URL to match) and set ALLOWED_PRIVATE_TARGETS=lab.reconops.test
+Copy-Item .env.example .env
+Copy-Item lab\verify-token.example.txt lab\verify-token.txt
+
+# 2. Start everything, including the lab
+docker compose --profile lab up -d --build
+
+# 3. Add the target. The response holds its ownership token.
+$api = 'http://127.0.0.1:3000'
+$target = Invoke-RestMethod -Method Post "$api/targets" -ContentType 'application/json' `
+  -Body '{"value": "lab.reconops.test", "type": "domain"}'
+
+# 4. Serve the token from the lab, then verify ownership over HTTP
+Set-Content -Path lab\verify-token.txt -Value $target.verification.token -NoNewline -Encoding ascii
+Invoke-RestMethod -Method Post "$api/targets/$($target.id)/verify" -ContentType 'application/json' `
+  -Body '{"method": "http"}'
+
+# 5. Start a scan and wait for it to finish
+$scan = Invoke-RestMethod -Method Post "$api/scans" -ContentType 'application/json' `
+  -Body (@{ targetId = $target.id } | ConvertTo-Json)
+do {
+  Start-Sleep -Seconds 15
+  $result = Invoke-RestMethod "$api/scans/$($scan.id)"
+  Write-Host $result.status
+} while ($result.status -in 'queued', 'running')
+
+# 6. Look at the results (findings come most severe first)
+$result.ports | Format-Table port, protocol, state, service, product
+$result.findings | Group-Object severity -NoElement
+$result.findings | Format-Table severity, template_id, matcher_name, matched_at
+```
+
+Step 4 should print `verified: True`. The scan ends as `done`, or as
+`partial` if Nmap finished but Nuclei failed (`failure_reason` says why). If
+step 3 returns `409 target already exists`, the target is already there:
+find its id with `docker compose exec postgres psql -U reconops -c "select id, value, verified_at from targets"`
+and skip to step 5 if it's already verified.
+
 ## Local lab (OWASP Juice Shop)
 
 A safe target you own, for trying the whole flow. It runs only on your
@@ -89,6 +165,9 @@ machine, on a Docker network with no internet access, and nothing is
 published to the host. The lab is only reachable from the api and worker, at
 `http://lab.reconops.test` (a `.test` name, reserved for testing, because a
 target needs a domain with a dot in it).
+
+These are the same steps as [Run your first scan](#run-your-first-scan), with
+`sh` and `curl` for macOS and Linux.
 
 1. Create the token file (it's gitignored) and allow the lab as a private target:
 
@@ -158,7 +237,9 @@ cd web    && npm run lint           # oxlint
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push
 and pull request. It runs the api, worker and web tests, web lint and build,
-and validates `docker compose` and builds all images.
+validates `docker compose` and builds all images (including the checksummed
+Nuclei download), and applies every migration against a real Postgres, rolls
+them all back, and applies them again.
 
 ## Screenshots
 
@@ -180,8 +261,9 @@ The status page polls `/api/health` and shows each dependency's state.
 
 - [x] **M1: Foundation.** Compose stack, migrations, health checks, scan
   queue with idempotent status updates, status page, CI.
-- [ ] **M2: Ownership verification + real scans.** Verify target
-  ownership. Run real Nmap and Nuclei scans. Scans against unverified targets
+- [x] **M2: Ownership verification + real scans.** Verify target
+  ownership (DNS or HTTP) with SSRF protection. Run real Nmap and Nuclei
+  scans and store their ports and findings. Scans against unverified targets
   are rejected.
 - [ ] **M3: Findings storage + dashboard.** Store scan results as
   structured findings. Add a dashboard to browse them.
@@ -192,4 +274,5 @@ The status page polls `/api/health` and shows each dependency's state.
   targets on a schedule.
 - [ ] **M6: Auth, roles and a deployed demo.** User accounts,
   role-based access, and a public demo instance.
+
 

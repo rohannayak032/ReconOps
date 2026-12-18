@@ -5,6 +5,8 @@ import { SCANS_QUEUE } from './queue.js';
 import { processScan } from './process-scan.js';
 import { createNmapWork } from './nmap-work.js';
 import { createTargetPolicy } from './target-policy.js';
+import { scannerProcesses } from './children.js';
+import { createShutdown } from './shutdown.js';
 
 const { DATABASE_URL, REDIS_URL } = process.env;
 
@@ -31,9 +33,12 @@ connection.on('error', (err) => console.error('redis error:', err.message));
 const policy = createTargetPolicy(process.env.ALLOWED_PRIVATE_TARGETS ?? '');
 const work = createNmapWork({ db, policy });
 
+// Set below; the processor only runs after the worker exists.
+let isStopping = () => false;
+
 const worker = new Worker(
   SCANS_QUEUE,
-  (job) => processScan(job, { db, work }),
+  (job, token) => processScan(job, { db, work, token, isStopping }),
   { connection, concurrency: 1 },
 );
 
@@ -43,24 +48,9 @@ worker.on('failed', (job, err) => {
 });
 worker.on('error', (err) => console.error('worker error:', err.message));
 
-let shuttingDown = false;
-async function shutdown(signal) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  console.log(`${signal} received, waiting for the active job to finish`);
-
-  // If something hangs, exit anyway. Keep this under compose's stop_grace_period.
-  setTimeout(() => {
-    console.error('shutdown timed out, exiting');
-    process.exit(1);
-  }, 25_000).unref();
-
-  // Stops fetching new jobs and resolves once the in-flight job has finished.
-  await worker.close();
-  // BullMQ doesn't close a connection it was handed.
-  await Promise.allSettled([db.end(), connection.quit()]);
-  console.log('worker shut down cleanly');
-  process.exit(0);
-}
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+// On SIGTERM: stop taking jobs, kill any running nmap/nuclei, and put the
+// interrupted job back in the queue for after the restart (see shutdown.js).
+const stopper = createShutdown({ worker, children: scannerProcesses, db, connection });
+isStopping = stopper.isStopping;
+process.on('SIGTERM', () => stopper.shutdown('SIGTERM'));
+process.on('SIGINT', () => stopper.shutdown('SIGINT'));
