@@ -1,9 +1,64 @@
+import { randomBytes } from 'node:crypto';
+import { isIP } from 'node:net';
 import express from 'express';
 import { SCAN_JOB_OPTIONS } from './queue.js';
 
 const CHECK_TIMEOUT_MS = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PG_FOREIGN_KEY_VIOLATION = '23503';
+const PG_UNIQUE_VIOLATION = '23505';
+
+// Hostname labels: letters, digits and inner hyphens, 1-63 chars, at least two labels.
+const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const VERIFY_PATH = '/.well-known/reconops-verify.txt';
+
+// Returns { value } with the normalized target value, or { error } for a 400.
+function validateTarget(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'body must be a JSON object with value and type' };
+  }
+  const { type } = body;
+  if (type === 'cidr') {
+    return { error: 'CIDR targets are not supported yet' };
+  }
+  if (type !== 'domain' && type !== 'ip') {
+    return { error: "type must be 'domain' or 'ip'" };
+  }
+  if (typeof body.value !== 'string' || body.value.trim() === '') {
+    return { error: 'value must be a non-empty string' };
+  }
+  const value = body.value.trim().toLowerCase();
+  if (type === 'domain' && (!DOMAIN_RE.test(value) || isIP(value) !== 0)) {
+    return { error: 'value is not a valid domain name' };
+  }
+  if (type === 'ip' && isIP(value) === 0) {
+    return { error: 'value is not a valid IP address' };
+  }
+  return { value };
+}
+
+// How to prove ownership. DNS TXT only applies to domains, not bare IPs.
+function verificationInstructions(target) {
+  const token = target.verification_token;
+  const host = isIP(target.value) === 6 ? `[${target.value}]` : target.value;
+  const instructions = {
+    token,
+    http: { url: `http://${host}${VERIFY_PATH}`, body: token },
+  };
+  if (target.type === 'domain') {
+    instructions.dns = { type: 'TXT', name: target.value, value: `reconops-verify=${token}` };
+  }
+  return instructions;
+}
+
+// API view of a targets row: `verified` is derived from verified_at.
+function toTargetResponse(row) {
+  return {
+    ...row,
+    verified: row.verified_at !== null,
+    verification: verificationInstructions(row),
+  };
+}
 
 // Reject if `promise` doesn't settle within `ms`, so a hung dependency
 // produces a 503 instead of a hanging request.
@@ -24,6 +79,52 @@ function withTimeout(promise, ms) {
 export function createApp({ db, redis, scansQueue }) {
   const app = express();
   app.use(express.json());
+
+  app.post('/targets', async (req, res, next) => {
+    try {
+      const { value, error } = validateTarget(req.body);
+      if (error) {
+        return res.status(400).json({ error });
+      }
+
+      const token = randomBytes(16).toString('hex');
+      let row;
+      try {
+        const inserted = await db.query(
+          'INSERT INTO targets (value, type, verification_token) VALUES ($1, $2, $3) RETURNING *',
+          [value, req.body.type, token],
+        );
+        row = inserted.rows[0];
+      } catch (err) {
+        if (err.code === PG_UNIQUE_VIOLATION) {
+          return res.status(409).json({ error: 'target already exists' });
+        }
+        throw err;
+      }
+
+      return res.status(201).json(toTargetResponse(row));
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.get('/targets/:id', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_RE.test(id)) {
+        return res.status(400).json({ error: 'id must be a UUID' });
+      }
+
+      const result = await db.query('SELECT * FROM targets WHERE id = $1', [id]);
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: 'target not found' });
+      }
+
+      return res.json(toTargetResponse(result.rows[0]));
+    } catch (err) {
+      return next(err);
+    }
+  });
 
   app.post('/scans', async (req, res, next) => {
     try {
