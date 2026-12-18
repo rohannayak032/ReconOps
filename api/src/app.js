@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import express from 'express';
 import { SCAN_JOB_OPTIONS } from './queue.js';
+import { verificationUrl } from './verify.js';
+import { STRICT_POLICY } from './target-policy.js';
 
 const CHECK_TIMEOUT_MS = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -10,10 +12,9 @@ const PG_UNIQUE_VIOLATION = '23505';
 
 // Hostname labels: letters, digits and inner hyphens, 1-63 chars, at least two labels.
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const VERIFY_PATH = '/.well-known/reconops-verify.txt';
 
 // Returns { value } with the normalized target value, or { error } for a 400.
-function validateTarget(body) {
+function validateTarget(body, policy) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     return { error: 'body must be a JSON object with value and type' };
   }
@@ -34,16 +35,19 @@ function validateTarget(body) {
   if (type === 'ip' && isIP(value) === 0) {
     return { error: 'value is not a valid IP address' };
   }
+  // No loopback, private, link-local, metadata... unless ALLOWED_PRIVATE_TARGETS lists it.
+  if (type === 'ip' && !policy.allowsAddress(value)) {
+    return { error: 'private or reserved IP addresses are not allowed' };
+  }
   return { value };
 }
 
 // How to prove ownership. DNS TXT only applies to domains, not bare IPs.
 function verificationInstructions(target) {
   const token = target.verification_token;
-  const host = isIP(target.value) === 6 ? `[${target.value}]` : target.value;
   const instructions = {
     token,
-    http: { url: `http://${host}${VERIFY_PATH}`, body: token },
+    http: { url: verificationUrl(target.value), body: token },
   };
   if (target.type === 'domain') {
     instructions.dns = { type: 'TXT', name: target.value, value: `reconops-verify=${token}` };
@@ -75,14 +79,16 @@ function withTimeout(promise, ms) {
  * @param {{ query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> }} deps.db  e.g. a pg.Pool
  * @param {{ ping: () => Promise<unknown> }} deps.redis  e.g. an ioredis client
  * @param {{ add: (name: string, data: object, opts?: object) => Promise<unknown> }} deps.scansQueue  e.g. a BullMQ Queue
+ * @param {(target: object, method: 'dns' | 'http') => Promise<boolean>} deps.checkOwnership  e.g. verify.js
+ * @param {ReturnType<import('./target-policy.js').createTargetPolicy>} [deps.targetPolicy]  default: no private targets
  */
-export function createApp({ db, redis, scansQueue }) {
+export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy = STRICT_POLICY }) {
   const app = express();
   app.use(express.json());
 
   app.post('/targets', async (req, res, next) => {
     try {
-      const { value, error } = validateTarget(req.body);
+      const { value, error } = validateTarget(req.body, targetPolicy);
       if (error) {
         return res.status(400).json({ error });
       }
@@ -121,6 +127,47 @@ export function createApp({ db, redis, scansQueue }) {
       }
 
       return res.json(toTargetResponse(result.rows[0]));
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  app.post('/targets/:id/verify', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_RE.test(id)) {
+        return res.status(400).json({ error: 'id must be a UUID' });
+      }
+      const method = req.body?.method;
+      if (method !== 'dns' && method !== 'http') {
+        return res.status(400).json({ error: "method must be 'dns' or 'http'" });
+      }
+
+      const found = await db.query('SELECT * FROM targets WHERE id = $1', [id]);
+      if (found.rows.length === 0) {
+        return res.status(404).json({ error: 'target not found' });
+      }
+      const target = found.rows[0];
+      if (method === 'dns' && target.type === 'ip') {
+        return res.status(400).json({ error: 'dns verification is only for domains' });
+      }
+
+      // Strictly true: a stray truthy value must never verify a target.
+      const owned = (await checkOwnership(target, method)) === true;
+      if (!owned) {
+        return res.status(422).json({ verified: false });
+      }
+
+      const updated = await db.query(
+        'UPDATE targets SET verified_at = now(), verification_method = $2 WHERE id = $1 RETURNING *',
+        [id, method],
+      );
+      // Target deleted while the check ran.
+      if (updated.rows.length === 0) {
+        return res.status(404).json({ error: 'target not found' });
+      }
+
+      return res.json(toTargetResponse(updated.rows[0]));
     } catch (err) {
       return next(err);
     }

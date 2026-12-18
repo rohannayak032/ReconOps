@@ -2,6 +2,8 @@ import pg from 'pg';
 import { Redis } from 'ioredis';
 import { Queue } from 'bullmq';
 import { createApp } from './app.js';
+import { checkOwnership } from './verify.js';
+import { createTargetPolicy } from './target-policy.js';
 import { SCANS_QUEUE } from './queue.js';
 
 const { DATABASE_URL, REDIS_URL } = process.env;
@@ -39,7 +41,16 @@ queueRedis.on('error', (err) => console.error('queue redis error:', err.message)
 const scansQueue = new Queue(SCANS_QUEUE, { connection: queueRedis });
 scansQueue.on('error', (err) => console.error('scans queue error:', err.message));
 
-const app = createApp({ db, redis, scansQueue });
+// Private/reserved addresses are refused unless listed here (e.g. a local lab).
+const targetPolicy = createTargetPolicy(process.env.ALLOWED_PRIVATE_TARGETS ?? '');
+
+const app = createApp({
+  db,
+  redis,
+  scansQueue,
+  targetPolicy,
+  checkOwnership: (target, method) => checkOwnership(target, method, { policy: targetPolicy }),
+});
 const server = app.listen(PORT, () => {
   console.log(`api listening on port ${PORT}`);
 });
