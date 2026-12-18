@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UnrecoverableError } from 'bullmq';
-import { NOT_VERIFIED, processScan } from '../src/process-scan.js';
+import { NOT_VERIFIED, failureReason, processScan } from '../src/process-scan.js';
 
 const SCAN_ID = '22222222-2222-4222-8222-222222222222';
 
@@ -181,11 +181,54 @@ test('the target is checked before the scan is marked running', async () => {
   assert.ok(checkAt !== -1 && checkAt < runAt);
 });
 
-test('a work failure on the final attempt records no failure_reason', async () => {
+// ---- failure_reason for errors ----
+
+test('a work failure on the final attempt stores the error message', async () => {
   const db = fakeDb(queued());
 
-  await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('boom'); })));
+  await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('nmap exited with code 1'); })));
 
   assert.equal(db.rows.get(SCAN_ID).status, 'failed');
-  assert.equal(db.rows.get(SCAN_ID).failure_reason, null);
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, 'nmap exited with code 1');
+});
+
+test('an unrecoverable error stores its message too', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(0, 3), deps(db, async () => { throw new UnrecoverableError('bad target'); })));
+
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, 'bad target');
+});
+
+test('a failure on a non-final attempt stores no reason yet', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(0, 3), deps(db, async () => { throw new Error('boom'); })));
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'running');
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, undefined);
+});
+
+test('failureReason keeps only the first line, never the stack', () => {
+  const err = new Error('connect ECONNREFUSED 10.0.0.5:80\n    at TCPConnectWrap.afterConnect');
+
+  const reason = failureReason(err);
+
+  assert.equal(reason, 'connect ECONNREFUSED 10.0.0.5:80');
+  assert.ok(!reason.includes(' at '));
+  assert.ok(!failureReason(new Error('boom')).includes('process-scan'), 'stack is not included');
+});
+
+test('failureReason caps long messages at 500 characters', () => {
+  const reason = failureReason(new Error('x'.repeat(2000)));
+
+  assert.equal(reason.length, 500);
+  assert.ok(reason.endsWith('...'));
+});
+
+test('failureReason handles non-Error throws and empty messages', () => {
+  assert.equal(failureReason('plain string'), 'plain string');
+  assert.equal(failureReason(42), '42');
+  assert.equal(failureReason(undefined), 'undefined');
+  assert.equal(failureReason(new Error('')), 'unknown error');
 });

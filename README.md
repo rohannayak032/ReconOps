@@ -29,6 +29,11 @@ flowchart LR
     worker -->|"update scan status"| pg[("Postgres")]
     api -->|"targets / scans"| pg
     migrate["migrate<br/>node-pg-migrate"] -. "runs once at startup" .-> pg
+    subgraph labnet ["lab network (internal, profile: lab)"]
+        lab["lab<br/>nginx: token + proxy"] --> juice["juice-shop<br/>OWASP Juice Shop"]
+    end
+    api -. "ownership check" .-> lab
+    worker -. "scans" .-> lab
 ```
 
 | Service    | What it does |
@@ -39,8 +44,12 @@ flowchart LR
 | `worker`   | Consumes scan jobs. Every status change is guarded by the status it expects to move from (`queued → running → done/failed`), so retried or duplicate jobs can't move a finished scan backwards. |
 | `postgres` | `targets` and `scans` tables. |
 | `migrate`  | Runs pending SQL migrations, then exits. The api and worker wait for it to complete successfully. |
+| `lab`      | Only with `--profile lab`. nginx (unprivileged) that serves the ownership token and proxies everything else to Juice Shop. Reached as `lab.reconops.test`. |
+| `juice-shop` | Only with `--profile lab`. [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a deliberately vulnerable app to scan. |
 
 Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
+The lab services publish nothing: they sit on an internal `lab` network with
+no internet access, which only the api and worker also join.
 
 ## Project layout
 
@@ -48,6 +57,7 @@ Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
 api/      Express API, SQL migrations (db/migrations), tests
 worker/   BullMQ scan worker, tests
 web/      React + Vite status page, nginx config, tests
+lab/      Local lab: nginx config and the ownership token file
 docs/     Screenshots
 .github/  CI workflow
 ```
@@ -71,6 +81,64 @@ volume, run `docker compose down -v`.
 To work on the frontend with hot reload, keep the compose stack running and,
 in `web/`, run `npm install && npm run dev`. Vite proxies `/api` to
 `http://127.0.0.1:3000` (override with `API_PROXY_TARGET`).
+
+## Local lab (OWASP Juice Shop)
+
+A safe target you own, for trying the whole flow. It runs only on your
+machine, on a Docker network with no internet access, and nothing is
+published to the host. The lab is only reachable from the api and worker, at
+`http://lab.reconops.test` (a `.test` name, reserved for testing, because a
+target needs a domain with a dot in it).
+
+1. Create the token file (it's gitignored) and allow the lab as a private target:
+
+   ```sh
+   cp lab/verify-token.example.txt lab/verify-token.txt
+   ```
+
+   In `.env`, set:
+
+   ```sh
+   ALLOWED_PRIVATE_TARGETS=lab.reconops.test
+   ```
+
+2. Start the stack with the lab:
+
+   ```sh
+   docker compose --profile lab up -d --build
+   ```
+
+3. Create the target and copy `verification.token` from the response:
+
+   ```sh
+   curl -s -X POST http://127.0.0.1:3000/targets \
+     -H 'Content-Type: application/json' \
+     -d '{"value": "lab.reconops.test", "type": "domain"}'
+   ```
+
+4. Replace the contents of `lab/verify-token.txt` with that token. nginx
+   serves it at `/.well-known/reconops-verify.txt` right away, no restart needed.
+
+5. Verify ownership over HTTP (DNS can't work here: Docker's DNS has no TXT
+   records). Use the target `id` from step 3:
+
+   ```sh
+   curl -s -X POST http://127.0.0.1:3000/targets/<id>/verify \
+     -H 'Content-Type: application/json' -d '{"method": "http"}'
+   ```
+
+   The response has `"verified": true`. A `422 {"verified": false}` means the
+   file doesn't match the token yet.
+
+6. Scan it:
+
+   ```sh
+   curl -s -X POST http://127.0.0.1:3000/scans \
+     -H 'Content-Type: application/json' -d '{"targetId": "<id>"}'
+   ```
+
+Stop just the lab with `docker compose --profile lab stop lab juice-shop`, or
+everything with `docker compose --profile lab down`.
 
 ## Running tests
 

@@ -37,6 +37,18 @@ const LOAD_SCAN_TARGET = `
 
 export const NOT_VERIFIED = 'target not verified';
 
+const MAX_REASON_LENGTH = 500;
+
+// A short, safe failure reason for the scans table: just the first line of the
+// error message, capped in length. Never the stack trace.
+export function failureReason(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  const firstLine = message.split('\n')[0].trim() || 'unknown error';
+  return firstLine.length > MAX_REASON_LENGTH
+    ? `${firstLine.slice(0, MAX_REASON_LENGTH - 3)}...`
+    : firstLine;
+}
+
 function isFinalAttempt(job, err) {
   if (err instanceof UnrecoverableError) return true;
   // attemptsMade counts previous failed attempts; BullMQ retries only while
@@ -93,7 +105,7 @@ export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK
     await work(started.rows[0]);
   } catch (err) {
     if (isFinalAttempt(job, err)) {
-      await db.query(MARK_FAILED, [scanId, null]);
+      await db.query(MARK_FAILED, [scanId, failureReason(err)]);
       log(`scan ${scanId} failed: ${err.message}`);
     } else {
       // Leave it 'running'; the retry is allowed to pick it up again.

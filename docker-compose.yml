@@ -37,6 +37,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    networks:
+      - default
+      - lab
 
   worker:
     build: ./worker
@@ -51,6 +54,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    networks:
+      - default
+      - lab
 
   web:
     build: ./web
@@ -61,5 +67,37 @@ services:
     depends_on:
       - api
 
+  # ---- Local lab: only with `docker compose --profile lab ...` ----
+  # A deliberately vulnerable app to scan. Never published to the host.
+  juice-shop:
+    image: bkimminich/juice-shop:v20.5.0
+    profiles: [lab]
+    networks:
+      - lab
+
+  # Front door for the lab: serves the ownership token and proxies the rest
+  # to Juice Shop. Targets use the alias, because a bare "lab" isn't a valid domain.
+  lab:
+    image: nginxinc/nginx-unprivileged:1.30-alpine
+    profiles: [lab]
+    # Lets the non-root nginx listen on port 80 (the HTTP check uses no port).
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    volumes:
+      - ./lab/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./lab:/srv/lab:ro
+    depends_on:
+      - juice-shop
+    networks:
+      lab:
+        aliases:
+          - lab.reconops.test
+
 volumes:
   pgdata:
+
+networks:
+  # internal: no route to the internet or the host. Only the lab services,
+  # the api (for ownership checks) and the worker (for scans) are on it.
+  lab:
+    internal: true
