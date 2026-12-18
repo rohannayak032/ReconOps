@@ -10,15 +10,15 @@ const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta
 
 test('parses the lab scan: nginx open on 80, the 99 closed ports are only a summary', () => {
   assert.deepEqual(parseNmapXml(fixture('nmap-lab.xml')), [
-    { port: 80, protocol: 'tcp', state: 'open', service: 'http', product: 'nginx', version: null },
+    { port: 80, protocol: 'tcp', state: 'open', service: 'http', product: 'nginx', version: null, tunnel: null },
   ]);
 });
 
 test('parses closed ports and an open port Nmap could not identify', () => {
   assert.deepEqual(parseNmapXml(fixture('nmap-juice-shop.xml')), [
-    { port: 22, protocol: 'tcp', state: 'closed', service: 'ssh', product: null, version: null },
-    { port: 80, protocol: 'tcp', state: 'closed', service: 'http', product: null, version: null },
-    { port: 3000, protocol: 'tcp', state: 'open', service: 'ppp', product: null, version: null },
+    { port: 22, protocol: 'tcp', state: 'closed', service: 'ssh', product: null, version: null, tunnel: null },
+    { port: 80, protocol: 'tcp', state: 'closed', service: 'http', product: null, version: null, tunnel: null },
+    { port: 3000, protocol: 'tcp', state: 'open', service: 'ppp', product: null, version: null, tunnel: null },
   ]);
 });
 
@@ -48,8 +48,8 @@ test('keeps product and version, and handles filtered ports without a service', 
   </ports></host>`);
 
   assert.deepEqual(parseNmapXml(xml), [
-    { port: 22, protocol: 'tcp', state: 'open', service: 'ssh', product: 'OpenSSH', version: '9.9p1' },
-    { port: 25, protocol: 'tcp', state: 'filtered', service: null, product: null, version: null },
+    { port: 22, protocol: 'tcp', state: 'open', service: 'ssh', product: 'OpenSSH', version: '9.9p1', tunnel: null },
+    { port: 25, protocol: 'tcp', state: 'filtered', service: null, product: null, version: null, tunnel: null },
   ]);
 });
 
@@ -159,4 +159,11 @@ test('runNmap really kills a process that runs past the timeout', async () => {
 
   await assert.rejects(runNmap([], { execFile: asNode, timeoutMs: 300 }), /timed out/);
   assert.ok(Date.now() - started < 5000, 'should not wait for the child to finish');
+});
+
+test('keeps the ssl tunnel, so https on any port can be told apart from http', () => {
+  const xml = report(`<host><ports><port protocol="tcp" portid="8443"><state state="open"/>
+    <service name="http" tunnel="ssl" product="nginx"/></port></ports></host>`);
+
+  assert.equal(parseNmapXml(xml)[0].tunnel, 'ssl');
 });

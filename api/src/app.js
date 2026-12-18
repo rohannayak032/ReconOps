@@ -238,8 +238,18 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
            FROM scan_ports WHERE scan_id = $1 ORDER BY protocol, port`,
         [id],
       );
+      // Most severe first; ties by template, then URL, so the order is stable.
+      const findings = await db.query(
+        `SELECT template_id, name, severity, matched_at, matcher_name, description
+           FROM scan_findings WHERE scan_id = $1
+          ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low', 'info', 'unknown'], severity),
+                   template_id, matched_at, matcher_name`,
+        [id],
+      );
 
-      return res.json({ ...scan.rows[0], ports: ports.rows });
+      // status is queued, running, done, partial (ports saved, Nuclei failed:
+      // see failure_reason) or failed.
+      return res.json({ ...scan.rows[0], ports: ports.rows, findings: findings.rows });
     } catch (err) {
       return next(err);
     }

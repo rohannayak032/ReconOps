@@ -73,7 +73,7 @@ const PROTOCOLS = new Set(['tcp', 'udp', 'sctp']);
 
 /**
  * Turn Nmap's XML report into a list of ports:
- * [{ port, protocol, state, service, product, version }].
+ * [{ port, protocol, state, service, product, version, tunnel }].
  * Ports Nmap only counts in a summary (e.g. "99 closed") aren't listed.
  * Throws if the XML isn't a finished Nmap report.
  */
@@ -113,6 +113,9 @@ export function parseNmapXml(xml) {
         service: p.service?.['@_name'] ?? null,
         product: p.service?.['@_product'] ?? null,
         version: p.service?.['@_version'] ?? null,
+        // "ssl" when the service runs inside TLS (e.g. https shows as http + ssl).
+        // Used to pick http:// or https:// for Nuclei; not stored.
+        tunnel: p.service?.['@_tunnel'] ?? null,
       });
     }
   }

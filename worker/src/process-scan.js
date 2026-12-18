@@ -26,6 +26,14 @@ const MARK_FAILED = `
    WHERE id = $1 AND status IN ('queued', 'running')
   RETURNING *`;
 
+// Some results were saved before a later step failed (e.g. ports saved, then
+// Nuclei failed). $2 says what failed.
+const MARK_PARTIAL = `
+  UPDATE scans
+     SET status = 'partial', finished_at = now(), failure_reason = $2
+   WHERE id = $1 AND status = 'running'
+  RETURNING *`;
+
 const LOAD_SCAN = 'SELECT * FROM scans WHERE id = $1';
 
 // The scan's status plus whether its target is verified, read fresh for every job.
@@ -36,6 +44,18 @@ const LOAD_SCAN_TARGET = `
    WHERE s.id = $1`;
 
 export const NOT_VERIFIED = 'target not verified';
+
+/**
+ * Thrown by `work` when it already saved part of the result before a later step
+ * failed. Retried like any error. On the final attempt the scan becomes
+ * 'partial' (not 'failed'), with this error's message as the failure_reason.
+ */
+export class PartialScanError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = 'PartialScanError';
+  }
+}
 
 const MAX_REASON_LENGTH = 500;
 
@@ -65,6 +85,7 @@ function isFinalAttempt(job, err) {
  * @param {(scan: object) => Promise<void>} [deps.work]  the scan itself (index.js passes the Nmap scan; default: a 3s placeholder)
  * @param {(msg: string) => void} [deps.log]
  * @returns {Promise<{ scanId: string, status: string, skipped?: boolean, reason?: string }>}
+ *   status is 'done', or 'partial' when work threw a PartialScanError on the final attempt.
  */
 export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK_MS), log = console.log }) {
   const scanId = job.data?.scanId;
@@ -104,6 +125,14 @@ export async function processScan(job, { db, work = () => sleep(PLACEHOLDER_WORK
   try {
     await work(started.rows[0]);
   } catch (err) {
+    if (err instanceof PartialScanError && isFinalAttempt(job, err)) {
+      // Keep what was saved. Return (don't throw): the scan has its final
+      // status, so the job is complete and BullMQ won't retry it.
+      const partial = await db.query(MARK_PARTIAL, [scanId, failureReason(err)]);
+      const status = partial.rows[0]?.status ?? (await db.query(LOAD_SCAN, [scanId])).rows[0]?.status;
+      log(`scan ${scanId} ${status}: ${err.message}`);
+      return { scanId, status, reason: failureReason(err) };
+    }
     if (isFinalAttempt(job, err)) {
       await db.query(MARK_FAILED, [scanId, failureReason(err)]);
       log(`scan ${scanId} failed: ${err.message}`);

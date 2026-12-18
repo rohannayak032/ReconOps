@@ -41,8 +41,8 @@ flowchart LR
 | `web`      | nginx (unprivileged) serving the built React app, with security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`). It proxies `/api/*` to the api. |
 | `api`      | Express. `GET /health` checks Postgres and Redis (2 s timeout each, 503 if either is down). `POST /scans` validates the target, inserts a `queued` scan, and enqueues a job whose id is the scan id, so duplicates are ignored. |
 | `redis`    | Backs the BullMQ `scans` queue. |
-| `worker`   | Consumes scan jobs. Every status change is guarded by the status it expects to move from (`queued → running → done/failed`), so retried or duplicate jobs can't move a finished scan backwards. |
-| `postgres` | `targets` and `scans` tables. |
+| `worker`   | Consumes scan jobs. Runs Nmap on the target's checked IP, then Nuclei (pinned binary and templates, no runtime updates) on the open HTTP(S) ports of that same IP, with the hostname only as the Host header and TLS SNI. Every status change is guarded by the status it expects to move from (`queued → running → done/partial/failed`), so retried or duplicate jobs can't move a finished scan backwards. `partial` means the Nmap ports were saved but Nuclei failed on the final attempt (see `failure_reason`). |
+| `postgres` | `targets`, `scans`, `scan_ports` and `scan_findings` tables. |
 | `migrate`  | Runs pending SQL migrations, then exits. The api and worker wait for it to complete successfully. |
 | `lab`      | Only with `--profile lab`. nginx (unprivileged) that serves the ownership token and proxies everything else to Juice Shop. Reached as `lab.reconops.test`. |
 | `juice-shop` | Only with `--profile lab`. [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a deliberately vulnerable app to scan. |
@@ -136,6 +136,10 @@ target needs a domain with a dot in it).
    curl -s -X POST http://127.0.0.1:3000/scans \
      -H 'Content-Type: application/json' -d '{"targetId": "<id>"}'
    ```
+
+   A scan of the lab takes about 5 minutes, most of it Nuclei. Then
+   `curl -s http://127.0.0.1:3000/scans/<scan id>` returns its status, the
+   ports Nmap found, and Nuclei's findings, most severe first.
 
 Stop just the lab with `docker compose --profile lab stop lab juice-shop`, or
 everything with `docker compose --profile lab down`.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UnrecoverableError } from 'bullmq';
-import { NOT_VERIFIED, failureReason, processScan } from '../src/process-scan.js';
+import { NOT_VERIFIED, PartialScanError, failureReason, processScan } from '../src/process-scan.js';
 
 const SCAN_ID = '22222222-2222-4222-8222-222222222222';
 
@@ -29,6 +29,11 @@ function fakeDb(initial, { verified = true } = {}) {
       }
       if (sql.includes("SET status = 'done'")) {
         return update(id, ['running'], () => ({ status: 'done', finished_at: 'T2' }));
+      }
+      if (sql.includes("SET status = 'partial'")) {
+        return update(id, ['running'], () => ({
+          status: 'partial', finished_at: 'T2', failure_reason: reason,
+        }));
       }
       if (sql.includes("SET status = 'failed'")) {
         return update(id, ['queued', 'running'], () => ({
@@ -60,7 +65,7 @@ test('queued scan goes to running, then done', async () => {
   assert.deepEqual(db.rows.get(SCAN_ID), { id: SCAN_ID, status: 'done', started_at: 'T1', finished_at: 'T2' });
 });
 
-for (const status of ['done', 'failed']) {
+for (const status of ['done', 'partial', 'failed']) {
   test(`a job for an already-${status} scan is skipped and changes nothing`, async () => {
     const finished = { id: SCAN_ID, status, started_at: 'T1', finished_at: 'T2' };
     const db = fakeDb(finished);
@@ -231,4 +236,63 @@ test('failureReason handles non-Error throws and empty messages', () => {
   assert.equal(failureReason(42), '42');
   assert.equal(failureReason(undefined), 'undefined');
   assert.equal(failureReason(new Error('')), 'unknown error');
+});
+
+// ---- partial: some results saved, then a later step (Nuclei) failed ----
+
+const nucleiFails = async () => {
+  throw new PartialScanError('nuclei: nuclei timed out after 900s and was killed');
+};
+
+test('a partial failure on a non-final attempt is retried like any error', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(0, 3), deps(db, nucleiFails)), PartialScanError);
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'running');
+  assert.equal(db.rows.get(SCAN_ID).failure_reason, undefined);
+});
+
+test('a partial failure on the final attempt marks the scan partial with the reason', async () => {
+  const db = fakeDb({ id: SCAN_ID, status: 'running', started_at: 'T0', finished_at: null });
+
+  const result = await processScan(job(2, 3), deps(db, nucleiFails));
+
+  assert.deepEqual(result, {
+    scanId: SCAN_ID,
+    status: 'partial',
+    reason: 'nuclei: nuclei timed out after 900s and was killed',
+  });
+  assert.deepEqual(db.rows.get(SCAN_ID), {
+    id: SCAN_ID,
+    status: 'partial',
+    started_at: 'T0',
+    finished_at: 'T2',
+    failure_reason: 'nuclei: nuclei timed out after 900s and was killed',
+  });
+});
+
+test('a final partial does not throw, so BullMQ completes the job instead of failing it', async () => {
+  const db = fakeDb(queued());
+
+  await assert.doesNotReject(processScan(job(0, 1), deps(db, nucleiFails)));
+  assert.ok(!db.calls.some((sql) => sql.includes("SET status = 'failed'")));
+});
+
+test('a partial reason keeps only the first line and is capped', async () => {
+  const db = fakeDb(queued());
+  const long = `nuclei: ${'x'.repeat(1000)}\nsecond line`;
+
+  await processScan(job(0, 1), deps(db, async () => { throw new PartialScanError(long); }));
+
+  assert.equal(db.rows.get(SCAN_ID).failure_reason.length, 500);
+  assert.ok(!db.rows.get(SCAN_ID).failure_reason.includes('second line'));
+});
+
+test('a plain (non-partial) error on the final attempt is still failed, not partial', async () => {
+  const db = fakeDb(queued());
+
+  await assert.rejects(processScan(job(2, 3), deps(db, async () => { throw new Error('nmap broke'); })));
+
+  assert.equal(db.rows.get(SCAN_ID).status, 'failed');
 });

@@ -188,8 +188,19 @@ const PORTS = [
   { port: 443, protocol: 'tcp', state: 'closed', service: 'https', product: null, version: null },
 ];
 
-// Fake db for reads: a scan (or none) and its ports.
-function readDb({ scan = SCAN_ROW, ports = PORTS } = {}) {
+const FINDINGS = [
+  {
+    template_id: 'prometheus-metrics', name: 'Prometheus Metrics - Detect', severity: 'medium',
+    matched_at: 'http://172.19.0.3:80/metrics', matcher_name: '', description: 'Prometheus metrics page was detected.',
+  },
+  {
+    template_id: 'tech-detect', name: 'Wappalyzer Technology Detection', severity: 'info',
+    matched_at: 'http://172.19.0.3:80', matcher_name: 'nginx', description: null,
+  },
+];
+
+// Fake db for reads: a scan (or none), its ports and its findings.
+function readDb({ scan = SCAN_ROW, ports = PORTS, findings = FINDINGS } = {}) {
   const calls = [];
   return {
     calls,
@@ -197,6 +208,7 @@ function readDb({ scan = SCAN_ROW, ports = PORTS } = {}) {
       calls.push({ sql, params });
       if (sql.startsWith('SELECT * FROM scans')) return { rows: scan ? [scan] : [] };
       if (sql.includes('FROM scan_ports')) return { rows: ports };
+      if (sql.includes('FROM scan_findings')) return { rows: findings };
       throw new Error(`unexpected query: ${sql}`);
     },
   };
@@ -210,17 +222,48 @@ test('GET /scans/:id returns the scan with its ports', async () => {
   const res = await request(appWith(db)).get(`/scans/${SCAN_ID}`);
 
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body, { ...SCAN_ROW, ports: PORTS });
+  assert.deepEqual(res.body, { ...SCAN_ROW, ports: PORTS, findings: FINDINGS });
   const portsQuery = db.calls.find((c) => c.sql.includes('FROM scan_ports'));
   assert.deepEqual(portsQuery.params, [SCAN_ID]);
   assert.match(portsQuery.sql, /ORDER BY protocol, port/);
 });
 
-test('GET /scans/:id returns an empty ports list for a scan without results', async () => {
-  const res = await request(appWith(readDb({ ports: [] }))).get(`/scans/${SCAN_ID}`);
+test('GET /scans/:id returns empty ports and findings lists for a scan without results', async () => {
+  const res = await request(appWith(readDb({ ports: [], findings: [] }))).get(`/scans/${SCAN_ID}`);
 
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.ports, []);
+  assert.deepEqual(res.body.findings, []);
+});
+
+test('GET /scans/:id asks for findings most severe first, then by template and URL', async () => {
+  const db = readDb();
+
+  await request(appWith(db)).get(`/scans/${SCAN_ID}`);
+
+  const query = db.calls.find((c) => c.sql.includes('FROM scan_findings'));
+  assert.deepEqual(query.params, [SCAN_ID]);
+  assert.match(
+    query.sql,
+    /ORDER BY array_position\(ARRAY\['critical', 'high', 'medium', 'low', 'info', 'unknown'\], severity\),\s+template_id, matched_at, matcher_name/,
+  );
+});
+
+test('GET /scans/:id returns a partial scan with its reason, ports and findings', async () => {
+  const partial = {
+    ...SCAN_ROW,
+    status: 'partial',
+    finished_at: '2026-12-14T00:10:00.000Z',
+    failure_reason: 'nuclei: nuclei timed out after 900s and was killed',
+  };
+
+  const res = await request(appWith(readDb({ scan: partial, findings: [] }))).get(`/scans/${SCAN_ID}`);
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'partial');
+  assert.equal(res.body.failure_reason, 'nuclei: nuclei timed out after 900s and was killed');
+  assert.deepEqual(res.body.ports, PORTS);
+  assert.deepEqual(res.body.findings, []);
 });
 
 test('GET /scans/:id returns 400 for a non-UUID id', async () => {

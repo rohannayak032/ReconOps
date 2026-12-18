@@ -2,7 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { UnrecoverableError } from 'bullmq';
-import { SAVE_PORTS, createNmapWork, portColumns, resolveScanAddress } from '../src/nmap-work.js';
+import {
+  SAVE_FINDINGS,
+  SAVE_PORTS,
+  createNmapWork,
+  findingColumns,
+  portColumns,
+  resolveScanAddress,
+} from '../src/nmap-work.js';
+import { PartialScanError } from '../src/process-scan.js';
 import { createTargetPolicy } from '../src/target-policy.js';
 
 const strict = createTargetPolicy('');
@@ -163,11 +171,35 @@ function fakeDb(target = { value: 'lab.reconops.test', type: 'domain' }) {
     async query(sql, params) {
       calls.push({ sql, params });
       if (sql.startsWith('SELECT value, type FROM targets')) return { rows: target ? [target] : [] };
-      if (sql === SAVE_PORTS) return { rows: [] };
+      if (sql === SAVE_PORTS || sql === SAVE_FINDINGS) return { rows: [] };
       throw new Error(`unexpected query: ${sql}`);
     },
   };
 }
+
+const neverNuclei = async () => assert.fail('nuclei must not run');
+const savesOf = (db, sql) => db.calls.filter((c) => c.sql === sql);
+
+// Fake runNuclei: records the args, returns the given JSONL (or throws an Error).
+const fakeNuclei = (output = '') => {
+  const fn = async (args) => {
+    fn.calls.push(args);
+    if (output instanceof Error) throw output;
+    return output;
+  };
+  fn.calls = [];
+  return fn;
+};
+
+// The lab work: lab.reconops.test at 172.19.0.3, nginx on port 80.
+const labWork = (db, runNucleiScan) => createNmapWork({
+  db,
+  policy: createTargetPolicy('lab.reconops.test'),
+  lookup: fakeLookup([{ address: '172.19.0.3', family: 4 }]),
+  run: async () => fixture('nmap-lab.xml'),
+  runNucleiScan,
+  log: () => {},
+});
 
 test('work: scans the checked IP and saves the parsed ports', async () => {
   const db = fakeDb();
@@ -180,6 +212,7 @@ test('work: scans the checked IP and saves the parsed ports', async () => {
       runs.push(args);
       return fixture('nmap-lab.xml');
     },
+    runNucleiScan: fakeNuclei(''),
     log: () => {},
   });
 
@@ -199,6 +232,7 @@ test('work: a refused target never runs nmap or saves anything', async () => {
     policy: strict, // lab.reconops.test not allowed
     lookup: fakeLookup([{ address: '172.19.0.3', family: 4 }]),
     run: async () => assert.fail('nmap must not run'),
+    runNucleiScan: neverNuclei,
     log: () => {},
   });
 
@@ -220,20 +254,127 @@ test('work: an nmap failure is passed on and nothing is saved', async () => {
     run: async () => {
       throw new Error('nmap timed out after 360s and was killed');
     },
+    runNucleiScan: neverNuclei,
     log: () => {},
   });
 
-  await assert.rejects(work(SCAN), /timed out/);
-  assert.ok(!db.calls.some((c) => c.sql === SAVE_PORTS));
+  // Not a PartialScanError: nothing was saved, so the final attempt is 'failed'.
+  await assert.rejects(work(SCAN), (err) => /timed out/.test(err.message) && !(err instanceof PartialScanError));
+  assert.ok(!db.calls.some((c) => c.sql === SAVE_PORTS || c.sql === SAVE_FINDINGS));
 });
 
 test('work: no open ports still saves (an empty list clears old rows)', async () => {
   const db = fakeDb(ip('93.184.215.14'));
   const empty = '<nmaprun><runstats><finished exit="success"/></runstats></nmaprun>';
-  const work = createNmapWork({ db, policy: strict, run: async () => empty, log: () => {} });
+  const work = createNmapWork({ db, policy: strict, run: async () => empty, runNucleiScan: neverNuclei, log: () => {} });
 
   await work(SCAN);
 
   const save = db.calls.find((c) => c.sql === SAVE_PORTS);
   assert.deepEqual(save.params, ['scan-1', [], [], [], [], [], []]);
+});
+
+// ---- the Nuclei step ----
+
+test('work: runs nuclei on the open HTTP port of the checked IP, with the hostname as Host', async () => {
+  const db = fakeDb();
+  const nuclei = fakeNuclei(fixture('nuclei-lab.jsonl'));
+
+  await labWork(db, nuclei)(SCAN);
+
+  assert.equal(nuclei.calls.length, 1);
+  const args = nuclei.calls[0];
+  const targets = args.flatMap((a, i) => (a === '-u' ? [args[i + 1]] : []));
+  assert.deepEqual(targets, ['http://172.19.0.3:80'], 'nuclei connects to the checked IP only');
+  assert.equal(args[args.indexOf('-H') + 1], 'Host: lab.reconops.test');
+  assert.equal(args[args.indexOf('-sni') + 1], 'lab.reconops.test');
+});
+
+test('work: saves ports first, then the parsed findings', async () => {
+  const db = fakeDb();
+
+  await labWork(db, fakeNuclei(fixture('nuclei-lab.jsonl')))(SCAN);
+
+  const order = db.calls.map((c) => c.sql).filter((sql) => sql === SAVE_PORTS || sql === SAVE_FINDINGS);
+  assert.deepEqual(order, [SAVE_PORTS, SAVE_FINDINGS]);
+  const [save] = savesOf(db, SAVE_FINDINGS);
+  assert.equal(save.params[0], 'scan-1');
+  assert.equal(save.params[1].length, 19, 'one row per finding');
+  assert.ok(save.params[3].includes('medium'));
+});
+
+test('work: an ip target runs nuclei without a Host header', async () => {
+  const db = fakeDb(ip('93.184.215.14'));
+  const nuclei = fakeNuclei('');
+  const work = createNmapWork({ db, policy: strict, run: async () => fixture('nmap-lab.xml'), runNucleiScan: nuclei, log: () => {} });
+
+  await work(SCAN);
+
+  assert.ok(!nuclei.calls[0].includes('-H'));
+  assert.ok(nuclei.calls[0].includes('http://93.184.215.14:80'));
+});
+
+test('work: no open HTTP ports skips nuclei and clears old findings', async () => {
+  const db = fakeDb();
+  const work = createNmapWork({
+    db,
+    policy: createTargetPolicy('lab.reconops.test'),
+    lookup: fakeLookup([{ address: '172.19.0.3', family: 4 }]),
+    run: async () => fixture('nmap-juice-shop.xml'), // only 3000/ppp open
+    runNucleiScan: neverNuclei,
+    log: () => {},
+  });
+
+  await work(SCAN);
+
+  const [save] = savesOf(db, SAVE_FINDINGS);
+  assert.deepEqual(save.params, ['scan-1', [], [], [], [], [], []]);
+});
+
+test('work: no findings still saves (an empty list clears old rows)', async () => {
+  const db = fakeDb();
+
+  await labWork(db, fakeNuclei(''))(SCAN);
+
+  const [save] = savesOf(db, SAVE_FINDINGS);
+  assert.deepEqual(save.params, ['scan-1', [], [], [], [], [], []]);
+});
+
+test('work: a nuclei failure keeps the ports and throws a PartialScanError', async () => {
+  const db = fakeDb();
+
+  await assert.rejects(
+    labWork(db, fakeNuclei(new Error('nuclei timed out after 900s and was killed')))(SCAN),
+    (err) => err instanceof PartialScanError && err.message === 'nuclei: nuclei timed out after 900s and was killed',
+  );
+  assert.equal(savesOf(db, SAVE_PORTS).length, 1, 'ports were saved');
+  const saves = savesOf(db, SAVE_FINDINGS);
+  assert.deepEqual(saves.map((c) => c.params), [['scan-1', [], [], [], [], [], []]], 'stale findings are cleared');
+});
+
+test('work: unparseable nuclei output is a nuclei failure too, and nothing half-parsed is saved', async () => {
+  const db = fakeDb();
+
+  await assert.rejects(labWork(db, fakeNuclei('{"template-id":"a","matched-at":"x"}\nnot json'))(SCAN), (err) =>
+    err instanceof PartialScanError && /^nuclei: nuclei output line 2 is not JSON/.test(err.message));
+  assert.deepEqual(savesOf(db, SAVE_FINDINGS).map((c) => c.params[1]), [[]]);
+});
+
+test('work: if clearing findings fails too, the nuclei error is still the one thrown', async () => {
+  const db = fakeDb();
+  const query = db.query.bind(db);
+  db.query = async (sql, params) => {
+    if (sql === SAVE_FINDINGS) throw new Error('db down');
+    return query(sql, params);
+  };
+
+  await assert.rejects(labWork(db, fakeNuclei(new Error('boom')))(SCAN), { message: 'nuclei: boom' });
+});
+
+test('findingColumns turns findings into one array per column, nulls for missing fields', () => {
+  const cols = findingColumns([
+    { template_id: 't', name: 'N', severity: 'low', matched_at: 'http://x', matcher_name: '', description: null },
+  ]);
+
+  assert.deepEqual(cols, [['t'], ['N'], ['low'], ['http://x'], [''], [null]]);
 });
