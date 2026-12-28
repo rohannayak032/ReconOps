@@ -15,9 +15,9 @@ export function ScanPage({ id, intervalMs }) {
   const { scan, error, notFound, polling, checkedAt } = useScan(id, { intervalMs })
 
   return (
-    <section className="card card--wide" aria-labelledby="scan-title">
+    <section className="card" aria-labelledby="scan-title">
       <p className="back">
-        {scan ? <Link to={`/targets/${scan.target_id}`}>← Back to target</Link> : <Link to="/">← All targets</Link>}
+        {scan ? <Link to={`/targets/${scan.target_id}`}>← Back to target</Link> : <Link to="/targets">← All targets</Link>}
       </p>
 
       {!scan && !error && <p className="hint">Loading scan…</p>}

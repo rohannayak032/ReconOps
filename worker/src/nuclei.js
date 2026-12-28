@@ -130,6 +130,49 @@ export function runNuclei(args, { execFile = nodeExecFile, timeoutMs = NUCLEI_TI
   });
 }
 
+// scheme://host[:port]rest, where host is a name, an IPv4 address or an [IPv6] one.
+// No userinfo (user@): such a URL is left alone.
+const URL_PARTS_RE = /^(https?:\/\/)(\[[0-9a-f:.]+\]|[^/?#:@\[\]]+)((?::\d*)?(?:[/?#].*)?)$/is;
+
+/**
+ * Nuclei reports where it matched as a URL on the IP it connected to, e.g.
+ * http://172.18.0.3:80/metrics. For a domain target that's an internal detail;
+ * people know the target by its name. This puts the hostname in place of the
+ * IP, keeping the scheme, port, path and query exactly as Nuclei wrote them.
+ *
+ * Anything else comes back unchanged: values that don't parse as an http(s)
+ * URL, URLs on some other host, URLs with user@ in them, or a hostname that
+ * isn't a plain DNS name.
+ *
+ * @param {string} matchedAt  from Nuclei
+ * @param {string} address  the IP that was scanned (no brackets)
+ * @param {string} hostname  the target's domain
+ */
+export function hostnameUrl(matchedAt, address, hostname) {
+  if (typeof matchedAt !== 'string' || !HOSTNAME_RE.test(hostname ?? '')) return matchedAt;
+  let parsed;
+  try {
+    parsed = new URL(matchedAt);
+  } catch {
+    return matchedAt;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return matchedAt;
+  if (parsed.username || parsed.password) return matchedAt;
+
+  const parts = URL_PARTS_RE.exec(matchedAt);
+  if (!parts) return matchedAt;
+  const [, scheme, host, rest] = parts;
+  const scanned = address.includes(':') ? `[${address}]` : address;
+  // Compare as the URL parser sees them, so case or an IPv6 spelling can't slip by.
+  let sameHost;
+  try {
+    sameHost = new URL(`http://${host}`).hostname === new URL(`http://${scanned}`).hostname;
+  } catch {
+    return matchedAt;
+  }
+  return sameHost ? `${scheme}${hostname.toLowerCase()}${rest}` : matchedAt;
+}
+
 const cap = (value, max) => {
   if (value == null) return null;
   const text = String(value);
@@ -142,8 +185,14 @@ const cap = (value, max) => {
  * Long fields are capped, an unknown severity becomes 'unknown', and repeats of
  * the same (template, matcher, matched_at) are merged, keeping the last one.
  * Throws on a line that isn't a Nuclei result, so half a result is never saved.
+ *
+ * With `address` and `hostname`, matched_at URLs on the scanned IP are shown
+ * with the hostname instead (see hostnameUrl), before capping.
+ *
+ * @param {string} text
+ * @param {{ address?: string | null, hostname?: string | null }} [opts]
  */
-export function parseNucleiJsonl(text) {
+export function parseNucleiJsonl(text, { address = null, hostname = null } = {}) {
   const findings = new Map();
   const lines = String(text ?? '').split('\n');
   lines.forEach((raw, i) => {
@@ -157,11 +206,12 @@ export function parseNucleiJsonl(text) {
       throw new Error(`nuclei output line ${i + 1} is not JSON: ${line.slice(0, 100)}`);
     }
     const templateId = r?.['template-id'];
-    const matchedAt = r?.['matched-at'] ?? r?.host;
-    if (typeof templateId !== 'string' || !templateId || typeof matchedAt !== 'string' || !matchedAt) {
+    const rawMatchedAt = r?.['matched-at'] ?? r?.host;
+    if (typeof templateId !== 'string' || !templateId || typeof rawMatchedAt !== 'string' || !rawMatchedAt) {
       throw new Error(`nuclei output line ${i + 1} is not a finding: ${line.slice(0, 100)}`);
     }
 
+    const matchedAt = address && hostname ? hostnameUrl(rawMatchedAt, address, hostname) : rawMatchedAt;
     const severity = String(r.info?.severity ?? '').toLowerCase();
     const finding = {
       template_id: cap(templateId, FIELD_CAPS.template_id),

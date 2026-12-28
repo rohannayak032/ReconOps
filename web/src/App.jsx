@@ -1,3 +1,4 @@
+import { DashboardPage } from './DashboardPage.jsx'
 import { HealthStatus } from './HealthStatus.jsx'
 import { Link } from './Link.jsx'
 import { usePath } from './router.js'
@@ -11,18 +12,19 @@ const TARGET_PATH = new RegExp(`^/targets/(${UUID})/?$`, 'i')
 const SCAN_PATH = new RegExp(`^/scans/(${UUID})/?$`, 'i')
 
 function pageFor(path) {
-  if (path === '/' || path === '/targets' || path === '/targets/') return { nav: '/', page: <TargetsPage /> }
+  if (path === '/') return { nav: '/', page: <DashboardPage /> }
+  if (path === '/targets' || path === '/targets/') return { nav: '/targets', page: <TargetsPage /> }
   if (path === '/status' || path === '/status/') return { nav: '/status', page: <HealthStatus /> }
   const target = TARGET_PATH.exec(path)
   if (target) {
     const id = target[1].toLowerCase()
     // key: a fresh page (and fresh state) for each target.
-    return { nav: '/', page: <TargetDetailPage key={id} id={id} /> }
+    return { nav: '/targets', page: <TargetDetailPage key={id} id={id} /> }
   }
   const scan = SCAN_PATH.exec(path)
   if (scan) {
     const id = scan[1].toLowerCase()
-    return { nav: '/', page: <ScanPage key={id} id={id} /> }
+    return { nav: '/targets', page: <ScanPage key={id} id={id} /> }
   }
   return { nav: null, page: <NotFound /> }
 }
@@ -32,7 +34,7 @@ function NotFound() {
     <section className="card">
       <h1>Page not found</h1>
       <p className="hint">
-        <Link to="/">Go to your targets</Link>
+        <Link to="/">Go to the dashboard</Link>
       </p>
     </section>
   )
@@ -46,6 +48,9 @@ export default function App() {
       <nav className="nav" aria-label="Main">
         <span className="nav__brand">ReconOps</span>
         <Link to="/" aria-current={nav === '/' ? 'page' : undefined}>
+          Dashboard
+        </Link>
+        <Link to="/targets" aria-current={nav === '/targets' ? 'page' : undefined}>
           Targets
         </Link>
         <Link to="/status" aria-current={nav === '/status' ? 'page' : undefined}>

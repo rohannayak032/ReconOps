@@ -23,6 +23,13 @@ const routes = {
   'GET /api/targets': () => jsonResponse(200, [target]),
   [`GET /api/targets/${ID}`]: () => jsonResponse(200, target),
   [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []),
+  'GET /api/dashboard': () =>
+    jsonResponse(200, {
+      targets: { total: 1, verified: 0 },
+      scans: { total: 0, by_status: { queued: 0, running: 0, done: 0, partial: 0, failed: 0 } },
+      findings: { total: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 }, scans_counted: 0 },
+      recent_scans: [],
+    }),
   'GET /api/health': () => jsonResponse(200, { status: 'ok', checks: { postgres: 'ok', redis: 'ok' } }),
 }
 
@@ -39,8 +46,27 @@ afterEach(() => {
 })
 
 describe('App routing', () => {
-  it('shows the Targets page at /', async () => {
+  it('shows the Dashboard at /, with Targets still in the nav', async () => {
     openAt('/')
+
+    expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(await screen.findByTestId('stat-targets')).toHaveTextContent('1')
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Targets' })).toHaveAttribute('href', '/targets')
+  })
+
+  it('goes from the Dashboard to Targets through the nav', async () => {
+    openAt('/')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Targets' }))
+
+    expect(window.location.pathname).toBe('/targets')
+    expect(screen.getByRole('heading', { name: 'Targets' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Targets' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('shows the Targets page at /targets', async () => {
+    openAt('/targets')
 
     expect(screen.getByRole('heading', { name: 'Targets' })).toBeInTheDocument()
     expect(await screen.findByRole('link', { name: 'lab.reconops.test' })).toBeInTheDocument()
@@ -55,7 +81,7 @@ describe('App routing', () => {
   })
 
   it('opens a target from the list without a page reload, and back works', async () => {
-    openAt('/')
+    openAt('/targets')
 
     fireEvent.click(await screen.findByRole('link', { name: 'lab.reconops.test' }))
 

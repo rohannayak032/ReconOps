@@ -6,6 +6,7 @@ import {
   FIELD_CAPS,
   NUCLEI_TEMPLATES_DIR,
   buildNucleiArgs,
+  hostnameUrl,
   httpTargets,
   parseNucleiJsonl,
   runNuclei,
@@ -293,4 +294,77 @@ test('runNuclei really kills a process that runs past the timeout', async () => 
 
   await assert.rejects(runNuclei([], { execFile: asNode, timeoutMs: 300 }), /timed out/);
   assert.ok(Date.now() - started < 5000, 'should not wait for the child to finish');
+});
+
+// ---- hostnameUrl: matched_at on the scanned IP -> the target's hostname ----
+
+const LAB_IP = '172.19.0.3';
+const LAB = 'lab.reconops.test';
+
+const rewrites = [
+  ['http://172.19.0.3:80', 'http://lab.reconops.test:80'],
+  ['http://172.19.0.3:80/metrics', 'http://lab.reconops.test:80/metrics'],
+  ['https://172.19.0.3:8443/a/b?x=1&y=2#frag', 'https://lab.reconops.test:8443/a/b?x=1&y=2#frag'],
+  ['http://172.19.0.3/no-port', 'http://lab.reconops.test/no-port'],
+  ['HTTP://172.19.0.3:80/Case', 'HTTP://lab.reconops.test:80/Case'],
+  ['http://172.19.0.3:80/path/with@at', 'http://lab.reconops.test:80/path/with@at'],
+  ['http://172.19.0.3?q', 'http://lab.reconops.test?q'],
+];
+for (const [input, expected] of rewrites) {
+  test(`hostnameUrl rewrites ${input}`, () => {
+    assert.equal(hostnameUrl(input, LAB_IP, LAB), expected);
+  });
+}
+
+const unchanged = [
+  ['an unparseable value', 'not a url'],
+  ['host:port without a scheme', '172.19.0.3:80'],
+  ['a different IP', 'http://172.19.0.30:80/'],
+  ['a different host', 'http://other.example.com/'],
+  ['a non-http scheme', 'ftp://172.19.0.3/'],
+  ['a javascript: URL', 'javascript:alert(1)'],
+  ['a URL with user@', 'http://admin@172.19.0.3/'],
+  ['a URL with user:password@', 'http://a:b@172.19.0.3/'],
+  ['an empty string', ''],
+];
+for (const [label, input] of unchanged) {
+  test(`hostnameUrl leaves ${label} as it is`, () => {
+    assert.equal(hostnameUrl(input, LAB_IP, LAB), input);
+  });
+}
+
+test('hostnameUrl matches an IPv6 address however it is spelled', () => {
+  assert.equal(
+    hostnameUrl('http://[2606:4700:0:0::1111]:80/x', '2606:4700::1111', 'v6.example.com'),
+    'http://v6.example.com:80/x',
+  );
+});
+
+test('hostnameUrl lower-cases the hostname and refuses one that is not a plain DNS name', () => {
+  assert.equal(hostnameUrl('http://172.19.0.3/', LAB_IP, 'Lab.ReconOps.Test'), 'http://lab.reconops.test/');
+  for (const bad of ['bad host', 'evil.test/x', 'a.test@b', 'x.test\r\nHost: y', '', null]) {
+    assert.equal(hostnameUrl('http://172.19.0.3/', LAB_IP, bad), 'http://172.19.0.3/', String(bad));
+  }
+});
+
+test('parseNucleiJsonl rewrites matched_at when given the address and hostname', () => {
+  const findings = parseNucleiJsonl(fixture('nuclei-lab.jsonl'), { address: LAB_IP, hostname: LAB });
+
+  assert.equal(findings.length, 19);
+  assert.ok(findings.every((f) => f.matched_at.startsWith('http://lab.reconops.test:80')));
+});
+
+test('parseNucleiJsonl leaves matched_at alone without a hostname (ip targets)', () => {
+  const findings = parseNucleiJsonl(fixture('nuclei-lab.jsonl'), { address: LAB_IP, hostname: null });
+
+  assert.ok(findings.every((f) => f.matched_at.startsWith('http://172.19.0.3:80')));
+});
+
+test('parseNucleiJsonl caps matched_at after the rewrite, so a longer hostname cannot overflow it', () => {
+  const longPath = `/${'a'.repeat(FIELD_CAPS.matched_at)}`;
+  const line = JSON.stringify({ 'template-id': 't', info: { severity: 'info' }, 'matched-at': `http://${LAB_IP}${longPath}` });
+  const [finding] = parseNucleiJsonl(line, { address: LAB_IP, hostname: `${'b'.repeat(60)}.example.com` });
+
+  assert.equal(finding.matched_at.length, FIELD_CAPS.matched_at);
+  assert.ok(finding.matched_at.startsWith(`http://${'b'.repeat(60)}.example.com/aaa`));
 });

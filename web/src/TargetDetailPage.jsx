@@ -26,7 +26,7 @@ export function TargetDetailPage({ id }) {
   return (
     <section className="card" aria-labelledby="target-title">
       <p className="back">
-        <Link to="/">← All targets</Link>
+        <Link to="/targets">← All targets</Link>
       </p>
       {page.loading && <p className="hint">Loading target…</p>}
       {page.error && (

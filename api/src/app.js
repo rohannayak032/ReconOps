@@ -12,6 +12,44 @@ const PG_UNIQUE_VIOLATION = '23505';
 // Most rows a list endpoint returns (there is no paging yet).
 const LIST_LIMIT = 200;
 
+const SCAN_STATUSES = ['queued', 'running', 'done', 'partial', 'failed'];
+const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
+
+// One row of totals. Each target's most recent finished (done/partial) scan
+// is picked with DISTINCT ON; json_object_agg gives { key: count }.
+const DASHBOARD_TOTALS = `
+  WITH latest AS (
+    SELECT DISTINCT ON (target_id) id
+      FROM scans
+     WHERE status IN ('done', 'partial')
+     ORDER BY target_id, finished_at DESC NULLS LAST, created_at DESC, id
+  )
+  SELECT
+    (SELECT count(*)::int FROM targets) AS targets_total,
+    (SELECT count(*)::int FROM targets WHERE verified_at IS NOT NULL) AS targets_verified,
+    (SELECT count(*)::int FROM latest) AS latest_scans,
+    (SELECT coalesce(json_object_agg(status, n), '{}'::json)
+       FROM (SELECT status, count(*)::int AS n FROM scans GROUP BY status) s) AS scans_by_status,
+    (SELECT coalesce(json_object_agg(severity, n), '{}'::json)
+       FROM (SELECT f.severity, count(*)::int AS n
+               FROM scan_findings f JOIN latest l ON l.id = f.scan_id
+              GROUP BY f.severity) f) AS findings_by_severity`;
+
+const DASHBOARD_RECENT_SCANS = `
+  SELECT s.id, s.target_id, t.value AS target_value, s.status, s.failure_reason,
+         s.started_at, s.finished_at, s.created_at
+    FROM scans s JOIN targets t ON t.id = s.target_id
+   ORDER BY s.created_at DESC, s.id
+   LIMIT 5`;
+
+// { done: 3 } -> { queued: 0, running: 0, done: 3, ... } in a fixed order.
+// Keys the API doesn't know about are dropped.
+function zeroCounts(keys, counts) {
+  return Object.fromEntries(keys.map((k) => [k, Number(counts?.[k] ?? 0)]));
+}
+
+const sum = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+
 // Hostname labels: letters, digits and inner hyphens, 1-63 chars, at least two labels.
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -289,6 +327,28 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
       // status is queued, running, done, partial (ports saved, Nuclei failed:
       // see failure_reason) or failed.
       return res.json({ ...scan.rows[0], ports: ports.rows, findings: findings.rows });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // Totals for the home page, in two queries. Findings are counted over each
+  // target's latest finished scan only (done or partial: a failed scan has no
+  // findings, and counting it would make a target look clean after a hiccup).
+  app.get('/dashboard', async (_req, res, next) => {
+    try {
+      const totals = await db.query(DASHBOARD_TOTALS);
+      const recent = await db.query(DASHBOARD_RECENT_SCANS);
+      const t = totals.rows[0];
+
+      const byStatus = zeroCounts(SCAN_STATUSES, t.scans_by_status);
+      const bySeverity = zeroCounts(SEVERITIES, t.findings_by_severity);
+      return res.json({
+        targets: { total: t.targets_total, verified: t.targets_verified },
+        scans: { total: sum(byStatus), by_status: byStatus },
+        findings: { total: sum(bySeverity), by_severity: bySeverity, scans_counted: t.latest_scans },
+        recent_scans: recent.rows,
+      });
     } catch (err) {
       return next(err);
     }

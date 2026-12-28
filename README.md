@@ -5,10 +5,12 @@ infrastructure **you own**. You register targets (domains, IPs or CIDR ranges)
 and queue scans against them. Scans run asynchronously in a worker, and their
 status is tracked in Postgres.
 
-Milestones 1 and 2 are done: the services, database schema, idempotent scan
-queue and status page, plus ownership verification and real scans. A scan runs
-Nmap on the target, then Nuclei on the web ports Nmap found open, and stores
-the ports and findings in Postgres (see [Roadmap](#roadmap)).
+Milestones 1 to 3 are done: the services, database schema, idempotent scan
+queue and status page, ownership verification, real scans, and a web UI. A
+scan runs Nmap on the target, then Nuclei on the web ports Nmap found open, and
+stores the ports and findings in Postgres. The web UI has a dashboard, a page
+to add and verify targets, and a live view of each scan's ports and findings
+(see [Screenshots](#screenshots) and [Roadmap](#roadmap)).
 
 > [!WARNING]
 > **Authorized use only.** Only scan systems you own or have explicit
@@ -38,14 +40,30 @@ flowchart LR
 
 | Service    | What it does |
 |------------|--------------|
-| `web`      | nginx (unprivileged) serving the built React app, with security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`). It proxies `/api/*` to the api. |
-| `api`      | Express. `GET /health` checks Postgres and Redis (2 s timeout each, 503 if either is down). `POST /scans` validates the target, inserts a `queued` scan, and enqueues a job whose id is the scan id, so duplicates are ignored. |
+| `web`      | nginx (unprivileged) serving the built React app (dashboard, targets, scans, status), with security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`). It proxies `/api/*` to the api. |
+| `api`      | Express, see [API](#api). `GET /health` checks Postgres and Redis (2 s timeout each, 503 if either is down). `POST /scans` checks the target is verified, inserts a `queued` scan, and enqueues a job whose id is the scan id, so duplicates are ignored. |
 | `redis`    | Backs the BullMQ `scans` queue. |
 | `worker`   | Consumes scan jobs. Runs Nmap on the target's checked IP, then Nuclei (pinned binary and templates, no runtime updates) on the open HTTP(S) ports of that same IP, with the hostname only as the Host header and TLS SNI. Every status change is guarded by the status it expects to move from (`queued → running → done/partial/failed`), so retried or duplicate jobs can't move a finished scan backwards. `partial` means the Nmap ports were saved but Nuclei failed on the final attempt (see `failure_reason`). |
 | `postgres` | `targets`, `scans`, `scan_ports` and `scan_findings` tables. |
 | `migrate`  | Runs pending SQL migrations, then exits. The api and worker wait for it to complete successfully. |
 | `lab`      | Only with `--profile lab`. nginx (unprivileged) that serves the ownership token and proxies everything else to Juice Shop. Reached as `lab.reconops.test`. |
 | `juice-shop` | Only with `--profile lab`. [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a deliberately vulnerable app to scan. |
+
+### API
+
+| Endpoint | What it does |
+|----------|--------------|
+| `GET /dashboard` | Counts of targets (total, verified), scans by status, findings by severity over each target's latest finished (`done` or `partial`) scan, and the 5 newest scans. |
+| `GET /targets` | All targets, newest first, each with `verified`. |
+| `POST /targets` | Add a domain or IP. 400 if invalid or private, 409 if it already exists. Returns the ownership token and instructions. |
+| `GET /targets/:id` | One target, with its verification instructions. |
+| `POST /targets/:id/verify` | Check ownership with `{"method": "dns"}` or `"http"`. 422 `{"verified": false}` if the record or file isn't there yet. |
+| `GET /targets/:id/scans` | That target's scans, newest first. |
+| `POST /scans` | Start a scan of a verified target (`{"targetId": ...}`). 403 if not verified. |
+| `GET /scans/:id` | A scan's status, timings, `failure_reason`, ports and findings (most severe first). |
+| `GET /health` | Postgres and Redis status. |
+
+Lists return at most 200 rows. Through the web UI the same endpoints live under `/api`.
 
 Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
 The lab services publish nothing: they sit on an internal `lab` network with
@@ -87,7 +105,7 @@ no internet access, which only the api and worker also join.
 ```
 api/      Express API, SQL migrations (db/migrations), tests
 worker/   BullMQ scan worker, tests
-web/      React + Vite status page, nginx config, tests
+web/      React + Vite UI (dashboard, targets, scans, status), nginx config, tests
 lab/      Local lab: nginx config and the ownership token file
 docs/     Screenshots
 .github/  CI workflow
@@ -103,7 +121,7 @@ cp .env.example .env      # then change POSTGRES_PASSWORD (and DATABASE_URL to m
 docker compose up --build
 ```
 
-- Status page: <http://127.0.0.1:8080>
+- Web UI: <http://127.0.0.1:8080> (status page at `/status`)
 - API health: <http://127.0.0.1:3000/health>
 
 Stop with `Ctrl+C` or `docker compose down`. To also delete the database
@@ -115,8 +133,14 @@ in `web/`, run `npm install && npm run dev`. Vite proxies `/api` to
 
 ## Run your first scan
 
-This walkthrough scans the local lab (see below) from PowerShell. It takes
-about 5 minutes, most of it Nuclei.
+**From the web UI.** Do steps 1 and 2 below, then open
+<http://127.0.0.1:8080/targets> and add `lab.reconops.test` as a domain. On
+its page, copy the *File contents* value into `lab\verify-token.txt` (it's
+served right away), press **Verify** with HTTP, then **Start scan**. The scan
+page updates every 3 seconds until it's done, about 5 minutes.
+
+**From PowerShell.** The same flow against the API. It takes about 5 minutes,
+most of it Nuclei.
 
 ```powershell
 # 1. Config: copy the examples, then edit .env: change POSTGRES_PASSWORD
@@ -243,17 +267,34 @@ them all back, and applies them again.
 
 ## Screenshots
 
-The status page polls `/api/health` and shows each dependency's state.
+All taken against the local lab.
 
-**All healthy**
+**Dashboard.** Target and scan counts, findings by severity on each target's
+latest finished scan, and the newest scans.
+
+![Dashboard with stat cards, a severity bar and recent scans](docs/screenshots/dashboard.png)
+
+**Targets.** Add a domain or IP; the badge shows whether ownership is verified.
+
+![Targets list with verified and unverified badges and the add form](docs/screenshots/targets.png)
+
+**Target.** How to prove ownership (DNS TXT or an HTTP file, with copy
+buttons), the Verify button, Start scan and the target's recent scans.
+
+![Target page with verification instructions, Verify, Start scan and recent scans](docs/screenshots/target.png)
+
+**Scan.** Updates every 3 seconds until the scan finishes: timings, open ports,
+and findings sorted by severity. Everything from Nuclei is shown as plain
+text, and `matched at` is only a link for http(s) URLs. Those URLs use the
+target's hostname rather than the IP the worker connected to.
+
+![Scan page with open ports and findings sorted by severity](docs/screenshots/scan.png)
+
+**Status.** Polls `/api/health` and shows each dependency's state.
 
 ![Status page with Postgres and Redis both OK](docs/screenshots/1-ok.png)
 
-**Degraded: Redis down**
-
 ![Status page showing Redis in error while Postgres is OK](docs/screenshots/2-degraded-redis-down.png)
-
-**API unreachable**
 
 ![Status page showing the API cannot be reached](docs/screenshots/3-api-unreachable.png)
 
@@ -265,8 +306,10 @@ The status page polls `/api/health` and shows each dependency's state.
   ownership (DNS or HTTP) with SSRF protection. Run real Nmap and Nuclei
   scans and store their ports and findings. Scans against unverified targets
   are rejected.
-- [ ] **M3: Findings storage + dashboard.** Store scan results as
-  structured findings. Add a dashboard to browse them.
+- [x] **M3: Findings storage + dashboard.** Scan results stored as
+  structured ports and findings. A web UI to add and verify targets, start
+  scans, watch them live and browse their findings, plus a dashboard with
+  totals across targets.
 - [ ] **M4: Finding deduplication.** Merge the same issue reported by
   different scans or tools into one finding.
 - [ ] **M5: Scan diffing + scheduled rescans.** Compare consecutive scans of a

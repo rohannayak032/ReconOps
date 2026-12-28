@@ -1,4 +1,7 @@
 :root {
+  /* Every page: the top bar and the card below it share this width. */
+  --page-width: 60rem;
+
   --bg: #f6f7f9;
   --card: #ffffff;
   --text: #1c1f24;
@@ -36,6 +39,14 @@
   --medium-fg: #8a5200;
   --low-bg: #e6effc;
   --low-fg: #1f4fa3;
+
+  /* Solid fills for the severity bar */
+  --sev-critical: #8f1414;
+  --sev-high: #d64545;
+  --sev-medium: #e09b1a;
+  --sev-low: #3b74d6;
+  --sev-info: #8a94a3;
+  --sev-unknown: #c3c8cf;
 
   color-scheme: light dark;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -88,7 +99,7 @@ body {
   display: flex;
   align-items: center;
   gap: 1.25rem;
-  max-width: 48rem;
+  max-width: var(--page-width);
   margin: 0 auto;
   padding: 1rem 0 0;
 }

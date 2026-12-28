@@ -303,6 +303,27 @@ test('work: saves ports first, then the parsed findings', async () => {
   assert.ok(save.params[3].includes('medium'));
 });
 
+test('work: saved findings point at the hostname, not the internal IP', async () => {
+  const db = fakeDb();
+
+  await labWork(db, fakeNuclei(fixture('nuclei-lab.jsonl')))(SCAN);
+
+  const matchedAt = savesOf(db, SAVE_FINDINGS)[0].params[4];
+  assert.equal(matchedAt.length, 19);
+  assert.ok(matchedAt.every((m) => m.startsWith('http://lab.reconops.test:80')), matchedAt.join(' '));
+  assert.ok(matchedAt.includes('http://lab.reconops.test:80/metrics'), 'path and port are kept');
+});
+
+test('work: an ip target keeps matched_at as Nuclei wrote it', async () => {
+  const db = fakeDb(ip('93.184.215.14'));
+  const line = JSON.stringify({ 'template-id': 't', info: { name: 'n', severity: 'info' }, 'matched-at': 'http://93.184.215.14:80/x' });
+  const work = createNmapWork({ db, policy: strict, run: async () => fixture('nmap-lab.xml'), runNucleiScan: fakeNuclei(line), log: () => {} });
+
+  await work(SCAN);
+
+  assert.deepEqual(savesOf(db, SAVE_FINDINGS)[0].params[4], ['http://93.184.215.14:80/x']);
+});
+
 test('work: an ip target runs nuclei without a Host header', async () => {
   const db = fakeDb(ip('93.184.215.14'));
   const nuclei = fakeNuclei('');

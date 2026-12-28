@@ -157,7 +157,8 @@ export function createNmapWork({
       const hostHeader = target.type === 'domain' ? target.value : null;
       const args = buildNucleiArgs({ urls, hostHeader });
       log(`scan ${scan.id}: nuclei on ${urls.join(' ')}${hostHeader ? ` (Host: ${hostHeader})` : ''}`);
-      findings = parseNucleiJsonl(await runNucleiScan(args));
+      // Findings point at the hostname, not the internal IP Nuclei connected to.
+      findings = parseNucleiJsonl(await runNucleiScan(args), { address, hostname: hostHeader });
     } catch (err) {
       // Old findings from an earlier attempt shouldn't sit next to new ports.
       // Best effort: the scan is about to be retried or marked partial anyway.
