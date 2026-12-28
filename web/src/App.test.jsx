@@ -23,11 +23,12 @@ const routes = {
   'GET /api/targets': () => jsonResponse(200, [target]),
   [`GET /api/targets/${ID}`]: () => jsonResponse(200, target),
   [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []),
+  [`GET /api/targets/${ID}/issues`]: () => jsonResponse(200, []),
   'GET /api/dashboard': () =>
     jsonResponse(200, {
       targets: { total: 1, verified: 0 },
       scans: { total: 0, by_status: { queued: 0, running: 0, done: 0, partial: 0, failed: 0 } },
-      findings: { total: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 }, scans_counted: 0 },
+      issues: { open: 0, fixed: 0, by_severity: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 } },
       recent_scans: [],
     }),
   'GET /api/health': () => jsonResponse(200, { status: 'ok', checks: { postgres: 'ok', redis: 'ok' } }),

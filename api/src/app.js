@@ -15,25 +15,18 @@ const LIST_LIMIT = 200;
 const SCAN_STATUSES = ['queued', 'running', 'done', 'partial', 'failed'];
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
 
-// One row of totals. Each target's most recent finished (done/partial) scan
-// is picked with DISTINCT ON; json_object_agg gives { key: count }.
+// One row of totals; json_object_agg gives { key: count }. Issues are the
+// deduplicated findings across all scans (see worker/src/issues.js).
 const DASHBOARD_TOTALS = `
-  WITH latest AS (
-    SELECT DISTINCT ON (target_id) id
-      FROM scans
-     WHERE status IN ('done', 'partial')
-     ORDER BY target_id, finished_at DESC NULLS LAST, created_at DESC, id
-  )
   SELECT
     (SELECT count(*)::int FROM targets) AS targets_total,
     (SELECT count(*)::int FROM targets WHERE verified_at IS NOT NULL) AS targets_verified,
-    (SELECT count(*)::int FROM latest) AS latest_scans,
     (SELECT coalesce(json_object_agg(status, n), '{}'::json)
        FROM (SELECT status, count(*)::int AS n FROM scans GROUP BY status) s) AS scans_by_status,
     (SELECT coalesce(json_object_agg(severity, n), '{}'::json)
-       FROM (SELECT f.severity, count(*)::int AS n
-               FROM scan_findings f JOIN latest l ON l.id = f.scan_id
-              GROUP BY f.severity) f) AS findings_by_severity`;
+       FROM (SELECT severity, count(*)::int AS n FROM issues WHERE status = 'open' GROUP BY severity) i)
+      AS open_issues_by_severity,
+    (SELECT count(*)::int FROM issues WHERE status = 'fixed') AS fixed_issues`;
 
 const DASHBOARD_RECENT_SCANS = `
   SELECT s.id, s.target_id, t.value AS target_value, s.status, s.failure_reason,
@@ -209,6 +202,35 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
     }
   });
 
+  // One target's issues: open ones first, then most severe, then most recently seen.
+  app.get('/targets/:id/issues', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_RE.test(id)) {
+        return res.status(400).json({ error: 'id must be a UUID' });
+      }
+
+      const target = await db.query('SELECT id FROM targets WHERE id = $1', [id]);
+      if (target.rows.length === 0) {
+        return res.status(404).json({ error: 'target not found' });
+      }
+
+      const issues = await db.query(
+        `SELECT id::text, template_id, matcher_name, matched_at, name, severity, status,
+                first_seen_scan_id, first_seen_at, last_seen_scan_id, last_seen_at, fixed_at
+           FROM issues WHERE target_id = $1
+          ORDER BY status = 'open' DESC,
+                   array_position(ARRAY['critical', 'high', 'medium', 'low', 'info', 'unknown'], severity),
+                   last_seen_at DESC, name, id
+          LIMIT ${LIST_LIMIT}`,
+        [id],
+      );
+      return res.json(issues.rows);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.post('/targets/:id/verify', async (req, res, next) => {
     try {
       const { id } = req.params;
@@ -332,9 +354,7 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
     }
   });
 
-  // Totals for the home page, in two queries. Findings are counted over each
-  // target's latest finished scan only (done or partial: a failed scan has no
-  // findings, and counting it would make a target look clean after a hiccup).
+  // Totals for the home page, in two queries.
   app.get('/dashboard', async (_req, res, next) => {
     try {
       const totals = await db.query(DASHBOARD_TOTALS);
@@ -342,11 +362,11 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
       const t = totals.rows[0];
 
       const byStatus = zeroCounts(SCAN_STATUSES, t.scans_by_status);
-      const bySeverity = zeroCounts(SEVERITIES, t.findings_by_severity);
+      const bySeverity = zeroCounts(SEVERITIES, t.open_issues_by_severity);
       return res.json({
         targets: { total: t.targets_total, verified: t.targets_verified },
         scans: { total: sum(byStatus), by_status: byStatus },
-        findings: { total: sum(bySeverity), by_severity: bySeverity, scans_counted: t.latest_scans },
+        issues: { open: sum(bySeverity), fixed: t.fixed_issues, by_severity: bySeverity },
         recent_scans: recent.rows,
       });
     } catch (err) {

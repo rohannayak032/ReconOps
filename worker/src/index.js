@@ -4,6 +4,7 @@ import { Worker } from 'bullmq';
 import { SCANS_QUEUE } from './queue.js';
 import { processScan } from './process-scan.js';
 import { createNmapWork } from './nmap-work.js';
+import { syncPendingIssues } from './issues.js';
 import { createTargetPolicy } from './target-policy.js';
 import { scannerProcesses } from './children.js';
 import { createShutdown } from './shutdown.js';
@@ -33,14 +34,32 @@ connection.on('error', (err) => console.error('redis error:', err.message));
 const policy = createTargetPolicy(process.env.ALLOWED_PRIVATE_TARGETS ?? '');
 const work = createNmapWork({ db, policy });
 
+// Fold finished scans into the issues table (see issues.js). Never fails a
+// job: a scan that didn't sync stays pending and is picked up next time.
+async function syncIssues() {
+  try {
+    await syncPendingIssues(db);
+  } catch (err) {
+    console.error('issues sync failed, will retry after the next scan or restart:', err.message);
+  }
+}
+
 // Set below; the processor only runs after the worker exists.
 let isStopping = () => false;
 
 const worker = new Worker(
   SCANS_QUEUE,
-  (job, token) => processScan(job, { db, work, token, isStopping }),
+  async (job, token) => {
+    const result = await processScan(job, { db, work, token, isStopping });
+    if (result.status === 'done' || result.status === 'partial') await syncIssues();
+    return result;
+  },
   { connection, concurrency: 1 },
 );
+
+// At startup: anything that finished but wasn't synced yet. The first start
+// after the issues migration is the backfill of every existing scan.
+syncIssues();
 
 worker.on('ready', () => console.log(`worker listening on queue "${SCANS_QUEUE}"`));
 worker.on('failed', (job, err) => {

@@ -33,9 +33,9 @@ function fakeDb({ totals = {}, recent = [], error = null } = {}) {
           rows: [{
             targets_total: 0,
             targets_verified: 0,
-            latest_scans: 0,
             scans_by_status: {},
-            findings_by_severity: {},
+            open_issues_by_severity: {},
+            fixed_issues: 0,
             ...totals,
           }],
         };
@@ -61,10 +61,10 @@ test('GET /dashboard returns all-zero counts on an empty database', async () => 
   assert.deepEqual(res.body, {
     targets: { total: 0, verified: 0 },
     scans: { total: 0, by_status: { queued: 0, running: 0, done: 0, partial: 0, failed: 0 } },
-    findings: {
-      total: 0,
+    issues: {
+      open: 0,
+      fixed: 0,
       by_severity: { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 },
-      scans_counted: 0,
     },
     recent_scans: [],
   });
@@ -75,9 +75,9 @@ test('GET /dashboard fills in counts, totals and the recent scans', async () => 
     totals: {
       targets_total: 4,
       targets_verified: 1,
-      latest_scans: 2,
       scans_by_status: { done: 8, failed: 1, running: 1 },
-      findings_by_severity: { medium: 1, info: 18 },
+      open_issues_by_severity: { medium: 1, info: 18 },
+      fixed_issues: 3,
     },
     recent: RECENT,
   });
@@ -90,36 +90,35 @@ test('GET /dashboard fills in counts, totals and the recent scans', async () => 
     total: 10,
     by_status: { queued: 0, running: 1, done: 8, partial: 0, failed: 1 },
   });
-  assert.equal(res.body.findings.total, 19);
-  assert.equal(res.body.findings.scans_counted, 2);
-  assert.deepEqual(Object.keys(res.body.findings.by_severity), ['critical', 'high', 'medium', 'low', 'info', 'unknown']);
-  assert.equal(res.body.findings.by_severity.medium, 1);
+  assert.equal(res.body.issues.open, 19);
+  assert.equal(res.body.issues.fixed, 3);
+  assert.deepEqual(Object.keys(res.body.issues.by_severity), ['critical', 'high', 'medium', 'low', 'info', 'unknown']);
+  assert.equal(res.body.issues.by_severity.medium, 1);
   assert.deepEqual(res.body.recent_scans, RECENT);
 });
 
 test('GET /dashboard drops unknown keys instead of passing them through', async () => {
   const { app } = setup({
-    totals: { scans_by_status: { done: 1, weird: 5 }, findings_by_severity: { info: 2, '<b>x</b>': 9 } },
+    totals: { scans_by_status: { done: 1, weird: 5 }, open_issues_by_severity: { info: 2, '<b>x</b>': 9 } },
   });
 
   const res = await request(app).get('/dashboard');
 
   assert.equal(res.body.scans.total, 1);
-  assert.equal(res.body.findings.total, 2);
+  assert.equal(res.body.issues.open, 2);
   assert.ok(!('weird' in res.body.scans.by_status));
-  assert.ok(!('<b>x</b>' in res.body.findings.by_severity));
+  assert.ok(!('<b>x</b>' in res.body.issues.by_severity));
 });
 
-test('GET /dashboard counts findings only from each target\'s latest done/partial scan', async () => {
+test('GET /dashboard counts open issues by severity, not raw scan findings', async () => {
   const { app, db } = setup();
 
   await request(app).get('/dashboard');
 
   const totals = db.calls[0].sql;
-  assert.match(totals, /SELECT DISTINCT ON \(target_id\) id/);
-  assert.match(totals, /WHERE status IN \('done', 'partial'\)/);
-  assert.match(totals, /ORDER BY target_id, finished_at DESC NULLS LAST/);
-  assert.match(totals, /JOIN latest l ON l\.id = f\.scan_id/);
+  assert.match(totals, /FROM issues WHERE status = 'open' GROUP BY severity/);
+  assert.match(totals, /FROM issues WHERE status = 'fixed'/);
+  assert.doesNotMatch(totals, /scan_findings/);
   assert.equal(db.calls.length, 2, 'two queries');
 });
 

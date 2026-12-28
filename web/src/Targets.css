@@ -324,3 +324,6 @@ button.copy {
 .sev-fill--low { fill: var(--sev-low); }
 .sev-fill--info { fill: var(--sev-info); }
 .sev-fill--unknown { fill: var(--sev-unknown); }
+
+/* A fixed issue stays listed, but quieter than the open ones. */
+.row--fixed td { opacity: 0.65; }

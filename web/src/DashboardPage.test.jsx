@@ -12,7 +12,7 @@ const TARGET_ID = '22222222-2222-4222-8222-222222222222'
 const full = {
   targets: { total: 4, verified: 1 },
   scans: { total: 10, by_status: { ...zeroStatus, running: 1, done: 8, failed: 1 } },
-  findings: { total: 20, by_severity: { ...zeroSeverity, high: 1, medium: 1, info: 18 }, scans_counted: 2 },
+  issues: { open: 20, fixed: 3, by_severity: { ...zeroSeverity, high: 1, medium: 1, info: 18 } },
   recent_scans: [
     {
       id: SCAN_ID,
@@ -30,7 +30,7 @@ const full = {
 const empty = {
   targets: { total: 0, verified: 0 },
   scans: { total: 0, by_status: zeroStatus },
-  findings: { total: 0, by_severity: zeroSeverity, scans_counted: 0 },
+  issues: { open: 0, fixed: 0, by_severity: zeroSeverity },
   recent_scans: [],
 }
 
@@ -52,7 +52,10 @@ describe('DashboardPage', () => {
     expect(scans).toHaveTextContent('10')
     // Only statuses that have scans are listed.
     expect(within(scans).getAllByTestId('scan-status').map((b) => b.textContent)).toEqual(['Running', 'Done', 'Failed'])
-    expect(screen.getByTestId('stat-findings')).toHaveTextContent('20from the latest scan of 2 targets')
+    const issues = screen.getByTestId('stat-issues')
+    expect(issues).toHaveTextContent('Open issues')
+    expect(issues).toHaveTextContent('20')
+    expect(issues).toHaveTextContent('3 fixed')
   })
 
   it('draws the severity bar in proportion, with a count for every severity', async () => {
@@ -60,7 +63,7 @@ describe('DashboardPage', () => {
 
     const { container } = render(<DashboardPage />)
 
-    const bar = await screen.findByRole('img', { name: 'Findings: 1 high, 1 medium, 18 info' })
+    const bar = await screen.findByRole('img', { name: 'Open issues: 1 high, 1 medium, 18 info' })
     const rects = [...bar.querySelectorAll('rect')]
     expect(rects.map((r) => r.getAttribute('class'))).toEqual(['sev-fill--high', 'sev-fill--medium', 'sev-fill--info'])
     expect(rects.map((r) => Number(r.getAttribute('width')))).toEqual([5, 5, 90])
@@ -87,7 +90,7 @@ describe('DashboardPage', () => {
 
     render(<DashboardPage />)
 
-    expect(await screen.findByText('No findings on the latest scans.')).toBeInTheDocument()
+    expect(await screen.findByText('No open issues.')).toBeInTheDocument()
     expect(screen.getByText(/No scans yet\./)).toBeInTheDocument()
     expect(screen.getByTestId('stat-scans')).toHaveTextContent('none yet')
     expect(screen.queryByRole('img')).not.toBeInTheDocument()

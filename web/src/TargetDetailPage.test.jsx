@@ -51,7 +51,10 @@ afterEach(() => {
   delete window.navigator.clipboard
 })
 
-const noScans = { [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []) }
+const noScans = {
+  [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []),
+  [`GET /api/targets/${ID}/issues`]: () => jsonResponse(200, []),
+}
 
 const verifyResult = () => screen.findByTestId('verify-result')
 

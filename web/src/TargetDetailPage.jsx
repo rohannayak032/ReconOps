@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { apiFetch, formatDate } from './api.js'
 import { CopyButton } from './CopyButton.jsx'
 import { Link } from './Link.jsx'
+import { TargetIssues } from './TargetIssues.jsx'
 import { TargetScans } from './TargetScans.jsx'
 import { VerifiedBadge } from './VerifiedBadge.jsx'
 import './Targets.css'
@@ -103,6 +104,8 @@ function TargetDetail({ target, onVerified }) {
       <VerifyForm target={target} onVerified={onVerified} />
 
       <TargetScans target={target} />
+
+      <TargetIssues targetId={target.id} />
     </>
   )
 }

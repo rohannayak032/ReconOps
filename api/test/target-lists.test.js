@@ -163,3 +163,59 @@ test('GET /targets/:id/scans returns 500 on a database error', quietly(async () 
   assert.equal(res.status, 500);
   assert.deepEqual(res.body, { error: 'internal error' });
 }));
+
+// ---- GET /targets/:id/issues ----
+
+function issuesDb({ targetExists = true, issues = [] } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async query(sql, params) {
+      calls.push({ sql, params });
+      if (sql.startsWith('SELECT id FROM targets')) return { rows: targetExists ? [{ id: params[0] }] : [] };
+      if (sql.includes('FROM issues WHERE target_id')) return { rows: issues };
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+}
+
+function setupIssues(dbOpts) {
+  const db = issuesDb(dbOpts);
+  return { app: createApp({ db, redis: okRedis, scansQueue: noQueue, checkOwnership: noCheck }), db };
+}
+
+test('GET /targets/:id/issues returns 400 for a non-UUID id', async () => {
+  const { app, db } = setupIssues();
+
+  const res = await request(app).get('/targets/nope/issues');
+
+  assert.equal(res.status, 400);
+  assert.equal(db.calls.length, 0);
+});
+
+test('GET /targets/:id/issues returns 404 when the target does not exist', async () => {
+  const { app, db } = setupIssues({ targetExists: false });
+
+  const res = await request(app).get(`/targets/${TARGET_ID}/issues`);
+
+  assert.equal(res.status, 404);
+  assert.deepEqual(res.body, { error: 'target not found' });
+  assert.equal(db.calls.length, 1);
+});
+
+test("GET /targets/:id/issues returns the target's issues, open first, then by severity", async () => {
+  const issues = [
+    { id: '1', name: 'A', severity: 'medium', status: 'open' },
+    { id: '2', name: 'B', severity: 'critical', status: 'fixed' },
+  ];
+  const { app, db } = setupIssues({ issues });
+
+  const res = await request(app).get(`/targets/${TARGET_ID}/issues`);
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, issues);
+  const { sql, params } = db.calls[1];
+  assert.deepEqual(params, [TARGET_ID]);
+  assert.match(sql, /ORDER BY status = 'open' DESC,\s+array_position\(ARRAY\['critical', 'high', 'medium', 'low', 'info', 'unknown'\], severity\),\s+last_seen_at DESC/);
+  assert.match(sql, /LIMIT 200/);
+});

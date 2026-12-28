@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { apiFetch, formatDate } from './api.js'
 import { ScanStatusBadge, SeverityBadge } from './Badges.jsx'
 import { Link } from './Link.jsx'
-import { formatDuration, safeHttpUrl, sortFindings } from './scan-format.js'
+import { MatchedAt } from './MatchedAt.jsx'
+import { formatDuration, sortFindings } from './scan-format.js'
 import { useScan } from './useScan.js'
 import './Targets.css'
 
@@ -173,15 +174,5 @@ function ScanDetail({ scan, polling, refreshError, checkedAt }) {
         </div>
       )}
     </>
-  )
-}
-
-function MatchedAt({ value }) {
-  const href = safeHttpUrl(value)
-  if (!href) return <span>{value}</span>
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {value}
-    </a>
   )
 }

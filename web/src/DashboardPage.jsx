@@ -33,7 +33,7 @@ export function DashboardPage() {
 }
 
 function Dashboard({ data }) {
-  const { targets, scans, findings, recent_scans: recent } = data
+  const { targets, scans, issues, recent_scans: recent } = data
 
   return (
     <>
@@ -57,17 +57,15 @@ function Dashboard({ data }) {
             {scans.total === 0 && <span className="hint">none yet</span>}
           </span>
         </div>
-        <div className="stat" data-testid="stat-findings">
-          <span className="stat__label">Findings</span>
-          <span className="stat__value">{findings.total}</span>
-          <span className="hint">
-            from the latest scan of {findings.scans_counted} target{findings.scans_counted === 1 ? '' : 's'}
-          </span>
+        <div className="stat" data-testid="stat-issues">
+          <span className="stat__label">Open issues</span>
+          <span className="stat__value">{issues.open}</span>
+          <span className="hint">{issues.fixed} fixed · each problem counted once</span>
         </div>
       </div>
 
-      <h2>Findings by severity</h2>
-      <SeverityBar counts={findings.by_severity} total={findings.total} />
+      <h2>Open issues by severity</h2>
+      <SeverityBar counts={issues.by_severity} total={issues.open} />
 
       <h2>Recent scans</h2>
       {recent.length === 0 ? (
@@ -117,7 +115,7 @@ function Dashboard({ data }) {
  * (not inline styles), so it works under the strict Content-Security-Policy.
  */
 function SeverityBar({ counts, total }) {
-  if (total === 0) return <p className="hint">No findings on the latest scans.</p>
+  if (total === 0) return <p className="hint">No open issues.</p>
 
   // Each segment starts where the ones before it end.
   const present = SEVERITY_ORDER.filter((s) => counts[s] > 0)
@@ -133,7 +131,7 @@ function SeverityBar({ counts, total }) {
 
   return (
     <div className="sevbar">
-      <svg className="sevbar__bar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={`Findings: ${summary}`}>
+      <svg className="sevbar__bar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={`Open issues: ${summary}`}>
         {segments.map((seg) => (
           <rect key={seg.severity} className={`sev-fill--${seg.severity}`} x={seg.x} y="0" width={seg.width} height="10" />
         ))}
