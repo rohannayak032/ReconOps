@@ -43,7 +43,7 @@ export function TargetsPage() {
 
 function TargetTable({ targets }) {
   return (
-    <table className="targets">
+    <table className="data-table">
       <thead>
         <tr>
           <th scope="col">Target</th>

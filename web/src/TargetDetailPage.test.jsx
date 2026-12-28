@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { TargetDetailPage } from './TargetDetailPage.jsx'
-import { jsonResponse, mockApi, sentBody } from './test-utils.js'
+import { bodySentTo, jsonResponse, mockApi } from './test-utils.js'
 
 const ID = '44444444-4444-4444-8444-444444444444'
 const TOKEN = 'ab'.repeat(16)
@@ -51,11 +51,14 @@ afterEach(() => {
   delete window.navigator.clipboard
 })
 
+const noScans = { [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []) }
+
 const verifyResult = () => screen.findByTestId('verify-result')
 
 describe('TargetDetailPage', () => {
   it('shows the DNS and HTTP verification instructions for a domain', async () => {
-    mockApi({ [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
+    mockApi({ ...noScans,
+      [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
 
     render(<TargetDetailPage id={ID} />)
 
@@ -71,7 +74,8 @@ describe('TargetDetailPage', () => {
   })
 
   it('offers only HTTP for an IP target', async () => {
-    mockApi({ [`GET /api/targets/${ID}`]: () => jsonResponse(200, ipTarget) })
+    mockApi({ ...noScans,
+      [`GET /api/targets/${ID}`]: () => jsonResponse(200, ipTarget) })
 
     render(<TargetDetailPage id={ID} />)
 
@@ -82,7 +86,8 @@ describe('TargetDetailPage', () => {
   })
 
   it('copies the HTTP file URL and the DNS value to the clipboard', async () => {
-    mockApi({ [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
+    mockApi({ ...noScans,
+      [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
     render(<TargetDetailPage id={ID} />)
 
     const copyUrl = await screen.findByRole('button', { name: 'Copy HTTP file URL' })
@@ -96,7 +101,8 @@ describe('TargetDetailPage', () => {
 
   it('says when copying fails', async () => {
     writeText.mockRejectedValue(new Error('denied'))
-    mockApi({ [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
+    mockApi({ ...noScans,
+      [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget) })
     render(<TargetDetailPage id={ID} />)
 
     const copy = await screen.findByRole('button', { name: 'Copy file contents' })
@@ -107,6 +113,7 @@ describe('TargetDetailPage', () => {
 
   it('verifies with the chosen method and shows success', async () => {
     const fetch = mockApi({
+      ...noScans,
       [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget),
       [`POST /api/targets/${ID}/verify`]: () =>
         jsonResponse(200, { ...verifiedTarget, verification_method: 'dns' }),
@@ -117,12 +124,13 @@ describe('TargetDetailPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Verify' }))
 
     expect(await verifyResult()).toHaveTextContent('Verified via DNS')
-    expect(sentBody(fetch, 1)).toEqual({ method: 'dns' })
+    expect(bodySentTo(fetch, `POST /api/targets/${ID}/verify`)).toEqual({ method: 'dns' })
     expect(screen.getByText('Verified')).toBeInTheDocument() // badge updated
   })
 
   it('shows "not found yet" when the check fails (422)', async () => {
     const fetch = mockApi({
+      ...noScans,
       [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget),
       [`POST /api/targets/${ID}/verify`]: () => jsonResponse(422, { verified: false }),
     })
@@ -132,12 +140,13 @@ describe('TargetDetailPage', () => {
 
     const result = await verifyResult()
     expect(result).toHaveTextContent('Not found yet. The file')
-    expect(sentBody(fetch, 1)).toEqual({ method: 'http' })
+    expect(bodySentTo(fetch, `POST /api/targets/${ID}/verify`)).toEqual({ method: 'http' })
     expect(screen.getByText('Unverified')).toBeInTheDocument()
   })
 
   it("shows the API's message for other verify errors", async () => {
     mockApi({
+      ...noScans,
       [`GET /api/targets/${ID}`]: () => jsonResponse(200, domainTarget),
       [`POST /api/targets/${ID}/verify`]: () => jsonResponse(500, { error: 'internal error' }),
     })
@@ -158,7 +167,8 @@ describe('TargetDetailPage', () => {
 
   it('treats target text as text, not HTML', async () => {
     const sneaky = { ...domainTarget, value: '<img src=x onerror=alert(1)>' }
-    mockApi({ [`GET /api/targets/${ID}`]: () => jsonResponse(200, sneaky) })
+    mockApi({ ...noScans,
+      [`GET /api/targets/${ID}`]: () => jsonResponse(200, sneaky) })
 
     const { container } = render(<TargetDetailPage id={ID} />)
 

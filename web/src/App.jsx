@@ -1,11 +1,14 @@
 import { HealthStatus } from './HealthStatus.jsx'
 import { Link } from './Link.jsx'
 import { usePath } from './router.js'
+import { ScanPage } from './ScanPage.jsx'
 import { TargetDetailPage } from './TargetDetailPage.jsx'
 import { TargetsPage } from './TargetsPage.jsx'
 
 // Only UUIDs match, so nothing else from the URL ever reaches an API path.
-const TARGET_PATH = /^\/targets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const TARGET_PATH = new RegExp(`^/targets/(${UUID})/?$`, 'i')
+const SCAN_PATH = new RegExp(`^/scans/(${UUID})/?$`, 'i')
 
 function pageFor(path) {
   if (path === '/' || path === '/targets' || path === '/targets/') return { nav: '/', page: <TargetsPage /> }
@@ -15,6 +18,11 @@ function pageFor(path) {
     const id = target[1].toLowerCase()
     // key: a fresh page (and fresh state) for each target.
     return { nav: '/', page: <TargetDetailPage key={id} id={id} /> }
+  }
+  const scan = SCAN_PATH.exec(path)
+  if (scan) {
+    const id = scan[1].toLowerCase()
+    return { nav: '/', page: <ScanPage key={id} id={id} /> }
   }
   return { nav: null, page: <NotFound /> }
 }

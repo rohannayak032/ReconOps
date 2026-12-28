@@ -22,6 +22,7 @@ const target = {
 const routes = {
   'GET /api/targets': () => jsonResponse(200, [target]),
   [`GET /api/targets/${ID}`]: () => jsonResponse(200, target),
+  [`GET /api/targets/${ID}/scans`]: () => jsonResponse(200, []),
   'GET /api/health': () => jsonResponse(200, { status: 'ok', checks: { postgres: 'ok', redis: 'ok' } }),
 }
 

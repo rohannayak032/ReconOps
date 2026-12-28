@@ -7,6 +7,8 @@
   background: var(--card);
 }
 
+.card--wide { max-width: 64rem; }
+
 .card h1 {
   margin: 0;
   font-size: 1.35rem;
@@ -51,6 +53,13 @@ a {
 }
 .badge--ok { background: var(--ok-bg); color: var(--ok-fg); }
 .badge--unknown { background: var(--unknown-bg); color: var(--unknown-fg); }
+.badge--error { background: var(--error-bg); color: var(--error-fg); }
+.badge--pending { background: var(--pending-bg); color: var(--pending-fg); }
+.badge--info { background: var(--info-bg); color: var(--info-fg); }
+.badge--critical { background: var(--critical-bg); color: var(--critical-fg); }
+.badge--high { background: var(--high-bg); color: var(--high-fg); }
+.badge--medium { background: var(--medium-bg); color: var(--medium-fg); }
+.badge--low { background: var(--low-bg); color: var(--low-fg); }
 
 .message {
   margin: 1rem 0 0;
@@ -117,14 +126,14 @@ button.primary {
 
 /* ---- Target list ---- */
 
-.targets {
+.data-table {
   width: 100%;
   margin-top: 1.25rem;
   border-collapse: collapse;
   font-size: 0.93rem;
 }
 
-.targets th {
+.data-table th {
   text-align: left;
   font-size: 0.8rem;
   font-weight: 600;
@@ -133,13 +142,13 @@ button.primary {
   letter-spacing: 0.04em;
 }
 
-.targets th,
-.targets td {
+.data-table th,
+.data-table td {
   padding: 0.6rem 0.5rem;
   border-bottom: 1px solid var(--border);
 }
-.targets tbody tr:last-child td { border-bottom: none; }
-.targets td:first-child { overflow-wrap: anywhere; }
+.data-table tbody tr:last-child td { border-bottom: none; }
+.data-table td:first-child { overflow-wrap: anywhere; }
 
 /* ---- Target detail ---- */
 
@@ -214,3 +223,51 @@ button.copy {
 }
 
 .verify .message { flex-basis: 100%; margin-top: 0; }
+
+/* ---- Scans ---- */
+
+.scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.scan-actions .message { flex-basis: 100%; margin-top: 0; }
+
+.table-wrap { overflow-x: auto; }
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 1.25rem;
+  margin: 1rem 0 0;
+}
+.facts dt { font-size: 0.85rem; color: var(--muted); }
+.facts dd { margin: 0; }
+
+.findings td { vertical-align: top; }
+.findings .wrap { overflow-wrap: anywhere; }
+
+.findings details { margin-top: 0.35rem; }
+.findings summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.findings details p {
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.muted { color: var(--muted); }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

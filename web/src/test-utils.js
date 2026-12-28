@@ -26,3 +26,15 @@ export function mockApi(routes) {
 export function sentBody(fetchMock, n) {
   return JSON.parse(fetchMock.mock.calls[n][1].body)
 }
+
+/** The JSON body of the first request matching e.g. 'POST /api/scans'. */
+export function bodySentTo(fetchMock, key) {
+  const call = fetchMock.mock.calls.find(([url, init = {}]) => `${init.method ?? 'GET'} ${url}` === key)
+  if (!call) throw new Error(`no request to ${key}`)
+  return JSON.parse(call[1].body)
+}
+
+/** How many requests matched e.g. 'GET /api/scans/<id>'. */
+export function countCalls(fetchMock, key) {
+  return fetchMock.mock.calls.filter(([url, init = {}]) => `${init.method ?? 'GET'} ${url}` === key).length
+}
