@@ -4,7 +4,7 @@ import http from 'node:http';
 import { checkOwnership } from '../src/verify.js';
 import { createTargetPolicy } from '../src/target-policy.js';
 
-const TOKEN = '0123456789abcdef0123456789abcdef';
+const TOKEN = '0123456789abcdef0123456789abcdef'; // gitleaks:allow (dummy test token, not a secret)
 const domain = { value: 'example.com', type: 'domain', verification_token: TOKEN };
 const ipv4 = { value: '93.184.215.14', type: 'ip', verification_token: TOKEN };
 const ipv6 = { value: '2606:4700:4700::1111', type: 'ip', verification_token: TOKEN };

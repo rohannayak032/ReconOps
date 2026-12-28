@@ -1,16 +1,18 @@
 # ReconOps
 
-ReconOps is a self-hosted platform for running reconnaissance scans against
-infrastructure **you own**. You register targets (domains, IPs or CIDR ranges)
-and queue scans against them. Scans run asynchronously in a worker, and their
-status is tracked in Postgres.
+**What it does**
 
-Milestones 1 to 3 are done: the services, database schema, idempotent scan
-queue and status page, ownership verification, real scans, and a web UI. A
-scan runs Nmap on the target, then Nuclei on the web ports Nmap found open, and
-stores the ports and findings in Postgres. The web UI has a dashboard, a page
-to add and verify targets, and a live view of each scan's ports and findings
-(see [Screenshots](#screenshots) and [Roadmap](#roadmap)).
+- Scans domains and IPs **you prove you own** (DNS TXT record or an HTTP token file) with Nmap and Nuclei, in a background worker.
+- Turns every scan's findings into deduplicated **issues** per target, marked open or fixed as later scans come in.
+- Shows it all in a small React web UI: dashboard, targets, live scan progress and results.
+
+![Dashboard: target and scan counts, open issues by severity, recent scans](docs/screenshots/dashboard.png)
+
+ReconOps is a self-hosted, local-only portfolio project (see
+[Known limitations](#known-limitations)). It runs with Docker Compose: an
+Express API, a BullMQ worker, Postgres, Redis, and an nginx-served React app,
+plus an isolated OWASP Juice Shop lab to practise on. Milestones 1 to 4 are
+done (see [Roadmap](#roadmap)).
 
 > [!WARNING]
 > **Authorized use only.** Only scan systems you own or have explicit
@@ -43,8 +45,8 @@ flowchart LR
 | `web`      | nginx (unprivileged) serving the built React app (dashboard, targets, scans, status), with security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`). It proxies `/api/*` to the api. |
 | `api`      | Express, see [API](#api). `GET /health` checks Postgres and Redis (2 s timeout each, 503 if either is down). `POST /scans` checks the target is verified, inserts a `queued` scan, and enqueues a job whose id is the scan id, so duplicates are ignored. |
 | `redis`    | Backs the BullMQ `scans` queue. |
-| `worker`   | Consumes scan jobs. Runs Nmap on the target's checked IP, then Nuclei (pinned binary and templates, no runtime updates) on the open HTTP(S) ports of that same IP, with the hostname only as the Host header and TLS SNI. Every status change is guarded by the status it expects to move from (`queued → running → done/partial/failed`), so retried or duplicate jobs can't move a finished scan backwards. `partial` means the Nmap ports were saved but Nuclei failed on the final attempt (see `failure_reason`). |
-| `postgres` | `targets`, `scans`, `scan_ports` and `scan_findings` tables. |
+| `worker`   | Consumes scan jobs. Runs Nmap on the target's checked IP, then Nuclei (pinned binary and templates, no runtime updates) on the open HTTP(S) ports of that same IP, with the hostname only as the Host header and TLS SNI. Every status change is guarded by the status it expects to move from (`queued → running → done/partial/failed`), so retried or duplicate jobs can't move a finished scan backwards. `partial` means the Nmap ports were saved but Nuclei failed on the final attempt (see `failure_reason`). After each finished scan it folds the findings into issues (see [Issues](#issues-deduplication)). |
+| `postgres` | `targets`, `scans`, `scan_ports`, `scan_findings` and `issues` tables. |
 | `migrate`  | Runs pending SQL migrations, then exits. The api and worker wait for it to complete successfully. |
 | `lab`      | Only with `--profile lab`. nginx (unprivileged) that serves the ownership token and proxies everything else to Juice Shop. Reached as `lab.reconops.test`. |
 | `juice-shop` | Only with `--profile lab`. [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a deliberately vulnerable app to scan. |
@@ -53,12 +55,13 @@ flowchart LR
 
 | Endpoint | What it does |
 |----------|--------------|
-| `GET /dashboard` | Counts of targets (total, verified), scans by status, findings by severity over each target's latest finished (`done` or `partial`) scan, and the 5 newest scans. |
+| `GET /dashboard` | Counts of targets (total, verified), scans by status, open issues by severity, fixed issues, and the 5 newest scans. |
 | `GET /targets` | All targets, newest first, each with `verified`. |
 | `POST /targets` | Add a domain or IP. 400 if invalid or private, 409 if it already exists. Returns the ownership token and instructions. |
 | `GET /targets/:id` | One target, with its verification instructions. |
 | `POST /targets/:id/verify` | Check ownership with `{"method": "dns"}` or `"http"`. 422 `{"verified": false}` if the record or file isn't there yet. |
 | `GET /targets/:id/scans` | That target's scans, newest first. |
+| `GET /targets/:id/issues` | That target's deduplicated issues: open first, then by severity. Each has its status, `fixed_at`, and first/last seen scan and time. |
 | `POST /scans` | Start a scan of a verified target (`{"targetId": ...}`). 403 if not verified. |
 | `GET /scans/:id` | A scan's status, timings, `failure_reason`, ports and findings (most severe first). |
 | `GET /health` | Postgres and Redis status. |
@@ -68,6 +71,29 @@ Lists return at most 200 rows. Through the web UI the same endpoints live under 
 Only `web` (8080) and `api` (3000) are published, and only on `127.0.0.1`.
 The lab services publish nothing: they sit on an internal `lab` network with
 no internet access, which only the api and worker also join.
+
+### Issues (deduplication)
+
+A scan's findings are raw: the same problem shows up again on every scan. The
+worker folds them into **issues**, one per problem per target, identified by a
+fingerprint: sha256 of the template id, the matcher name and the normalized
+place it matched. Normalizing lower-cases the host, drops default ports
+(`:80`, `:443`) and the trailing slash. For a domain target, an IP in the URL
+counts as the domain itself (the worker only ever points Nuclei at that
+domain's one checked IP), so older findings stored with the IP and newer ones
+stored with the hostname are the same issue.
+
+After each finished scan, in one transaction:
+
+- every finding becomes or updates its issue, and a fixed issue that shows up
+  again is reopened;
+- only a `done` scan marks open issues it didn't find as **fixed**. A
+  `partial` scan (Nuclei failed) may have missed things, so it never does;
+- an older scan that finishes after a newer one can't fix or rewind what the
+  newer one saw.
+
+Scans that existed before the `issues` table are backfilled, oldest first,
+the next time the worker starts. A sync that fails is retried then too.
 
 ## Safety controls
 
@@ -259,20 +285,26 @@ cd web    && npm ci && npm test     # vitest + Testing Library
 cd web    && npm run lint           # oxlint
 ```
 
+The issue rules (dedup, fix, reopen, backfill) are also tested against a real
+Postgres. Point `TEST_DATABASE_URL` at any server you can create databases
+on: the tests make their own throwaway database, apply every migration, and
+drop it afterwards, so they never touch existing data.
+
+```sh
+cd worker && TEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/postgres npm run test:db
+```
+
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push
 and pull request. It runs the api, worker and web tests, web lint and build,
 validates `docker compose` and builds all images (including the checksummed
-Nuclei download), and applies every migration against a real Postgres, rolls
-them all back, and applies them again.
+Nuclei download), applies every migration against a real Postgres, rolls them
+all back and applies them again, then runs the database tests.
 
 ## Screenshots
 
 All taken against the local lab.
 
-**Dashboard.** Target and scan counts, findings by severity on each target's
-latest finished scan, and the newest scans.
-
-![Dashboard with stat cards, a severity bar and recent scans](docs/screenshots/dashboard.png)
+The dashboard is [at the top](#reconops).
 
 **Targets.** Add a domain or IP; the badge shows whether ownership is verified.
 
@@ -282,6 +314,11 @@ latest finished scan, and the newest scans.
 buttons), the Verify button, Start scan and the target's recent scans.
 
 ![Target page with verification instructions, Verify, Start scan and recent scans](docs/screenshots/target.png)
+
+**Target issues.** Each problem once, across all of the target's scans, with
+its status and when it was first and last seen (each a link to that scan).
+
+![Target issues: open and fixed issues with severity, first seen and last seen](docs/screenshots/target-issues.png)
 
 **Scan.** Updates every 3 seconds until the scan finishes: timings, open ports,
 and findings sorted by severity. Everything from Nuclei is shown as plain
@@ -310,12 +347,34 @@ target's hostname rather than the IP the worker connected to.
   structured ports and findings. A web UI to add and verify targets, start
   scans, watch them live and browse their findings, plus a dashboard with
   totals across targets.
-- [ ] **M4: Finding deduplication.** Merge the same issue reported by
-  different scans or tools into one finding.
-- [ ] **M5: Scan diffing + scheduled rescans.** Compare consecutive scans of a
-  target to mark each finding as *new*, *fixed* or *still open*. Rescan
+- [x] **M4: Finding deduplication.** Findings folded into one issue per
+  problem per target, open or fixed across scans, with a backfill of older
+  scans. The dashboard counts open issues.
+
+## Known limitations
+
+- **Some findings flip between two issues.** Nuclei's `swagger-api` template
+  tries several paths and reports whichever answered, so on the lab it
+  alternates between `/api-docs/swagger.json` and `/api-docs/swagger.yaml`.
+  The path is part of the fingerprint, so that's two issues: one open, one
+  fixed, swapping on each scan. The open count stays right.
+- **No authentication yet.** Anyone who can reach the web UI or the API can
+  add targets and start scans. Run it locally only; it publishes its ports on
+  `127.0.0.1` for that reason. Don't expose it to a network.
+- **DNS verification can't be tried on the lab.** Docker's embedded DNS
+  serves no TXT records, so the lab target can only be verified over HTTP
+  (the token file). DNS TXT verification works for real domains.
+
+## Future ideas
+
+- **Scan diffing + scheduled rescans** (was M5). Show what each scan changed
+  (*new*, *fixed*, *still open*), building on the issues table, and rescan
   targets on a schedule.
-- [ ] **M6: Auth, roles and a deployed demo.** User accounts,
-  role-based access, and a public demo instance.
+- **Auth, roles and a deployed demo** (was M6). User accounts, role-based
+  access, and a public demo instance.
+
+## License
+
+[MIT](LICENSE)
 
 
