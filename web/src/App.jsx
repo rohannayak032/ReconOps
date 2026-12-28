@@ -1,9 +1,50 @@
 import { HealthStatus } from './HealthStatus.jsx'
+import { Link } from './Link.jsx'
+import { usePath } from './router.js'
+import { TargetDetailPage } from './TargetDetailPage.jsx'
+import { TargetsPage } from './TargetsPage.jsx'
+
+// Only UUIDs match, so nothing else from the URL ever reaches an API path.
+const TARGET_PATH = /^\/targets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i
+
+function pageFor(path) {
+  if (path === '/' || path === '/targets' || path === '/targets/') return { nav: '/', page: <TargetsPage /> }
+  if (path === '/status' || path === '/status/') return { nav: '/status', page: <HealthStatus /> }
+  const target = TARGET_PATH.exec(path)
+  if (target) {
+    const id = target[1].toLowerCase()
+    // key: a fresh page (and fresh state) for each target.
+    return { nav: '/', page: <TargetDetailPage key={id} id={id} /> }
+  }
+  return { nav: null, page: <NotFound /> }
+}
+
+function NotFound() {
+  return (
+    <section className="card">
+      <h1>Page not found</h1>
+      <p className="hint">
+        <Link to="/">Go to your targets</Link>
+      </p>
+    </section>
+  )
+}
 
 export default function App() {
+  const { nav, page } = pageFor(usePath())
+
   return (
-    <main>
-      <HealthStatus />
-    </main>
+    <>
+      <nav className="nav" aria-label="Main">
+        <span className="nav__brand">ReconOps</span>
+        <Link to="/" aria-current={nav === '/' ? 'page' : undefined}>
+          Targets
+        </Link>
+        <Link to="/status" aria-current={nav === '/status' ? 'page' : undefined}>
+          Status
+        </Link>
+      </nav>
+      <main>{page}</main>
+    </>
   )
 }

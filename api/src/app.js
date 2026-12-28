@@ -9,6 +9,8 @@ const CHECK_TIMEOUT_MS = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PG_FOREIGN_KEY_VIOLATION = '23503';
 const PG_UNIQUE_VIOLATION = '23505';
+// Most rows a list endpoint returns (there is no paging yet).
+const LIST_LIMIT = 200;
 
 // Hostname labels: letters, digits and inner hyphens, 1-63 chars, at least two labels.
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -114,6 +116,19 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
     }
   });
 
+  // Newest first. A summary only: the token and instructions are on GET /targets/:id.
+  app.get('/targets', async (_req, res, next) => {
+    try {
+      const result = await db.query(
+        `SELECT id, value, type, verification_method, verified_at, created_at
+           FROM targets ORDER BY created_at DESC, id LIMIT ${LIST_LIMIT}`,
+      );
+      return res.json(result.rows.map((row) => ({ ...row, verified: row.verified_at !== null })));
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   app.get('/targets/:id', async (req, res, next) => {
     try {
       const { id } = req.params;
@@ -127,6 +142,30 @@ export function createApp({ db, redis, scansQueue, checkOwnership, targetPolicy 
       }
 
       return res.json(toTargetResponse(result.rows[0]));
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // One target's scans, newest first, without ports and findings (see GET /scans/:id).
+  app.get('/targets/:id/scans', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_RE.test(id)) {
+        return res.status(400).json({ error: 'id must be a UUID' });
+      }
+
+      const target = await db.query('SELECT id FROM targets WHERE id = $1', [id]);
+      if (target.rows.length === 0) {
+        return res.status(404).json({ error: 'target not found' });
+      }
+
+      const scans = await db.query(
+        `SELECT id, target_id, status, failure_reason, started_at, finished_at, created_at
+           FROM scans WHERE target_id = $1 ORDER BY created_at DESC, id LIMIT ${LIST_LIMIT}`,
+        [id],
+      );
+      return res.json(scans.rows);
     } catch (err) {
       return next(err);
     }

@@ -1,0 +1,216 @@
+.card {
+  max-width: 48rem;
+  margin: 2rem auto;
+  padding: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.card h1 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card h2 {
+  margin: 1.75rem 0 0.25rem;
+  font-size: 1.05rem;
+}
+
+.card h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+
+.hint {
+  margin: 0.4rem 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.back {
+  margin: 0 0 1rem;
+  font-size: 0.9rem;
+}
+
+a {
+  color: var(--link);
+}
+
+/* ---- Badges and messages ---- */
+
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge--ok { background: var(--ok-bg); color: var(--ok-fg); }
+.badge--unknown { background: var(--unknown-bg); color: var(--unknown-fg); }
+
+.message {
+  margin: 1rem 0 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  font-size: 0.92rem;
+}
+.message--ok { background: var(--ok-bg); color: var(--ok-fg); }
+.message--error { background: var(--error-bg); color: var(--error-fg); }
+.message--pending { background: var(--pending-bg); color: var(--pending-fg); }
+
+/* ---- Forms ---- */
+
+input,
+select,
+button {
+  font: inherit;
+}
+
+input,
+select {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+}
+
+button {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+button:disabled { opacity: 0.6; cursor: default; }
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.add-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin: 1.25rem 0 0.5rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.field--grow { flex: 1; min-width: 12rem; }
+
+.add-target__error { flex-basis: 100%; margin-top: 0; }
+
+/* ---- Target list ---- */
+
+.targets {
+  width: 100%;
+  margin-top: 1.25rem;
+  border-collapse: collapse;
+  font-size: 0.93rem;
+}
+
+.targets th {
+  text-align: left;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.targets th,
+.targets td {
+  padding: 0.6rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+.targets tbody tr:last-child td { border-bottom: none; }
+.targets td:first-child { overflow-wrap: anywhere; }
+
+/* ---- Target detail ---- */
+
+.target-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.method {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.values {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  align-items: center;
+}
+.values dt { font-size: 0.85rem; color: var(--muted); }
+.values dd {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  min-width: 0;
+}
+
+code {
+  padding: 0.2rem 0.4rem;
+  border-radius: 4px;
+  background: var(--code-bg);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+button.copy {
+  flex-shrink: 0;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.verify {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+
+.verify fieldset {
+  display: flex;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.verify legend {
+  float: left;
+  margin-right: 0.75rem;
+  font-weight: 600;
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.verify .message { flex-basis: 100%; margin-top: 0; }
